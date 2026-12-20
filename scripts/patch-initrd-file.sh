@@ -9,22 +9,23 @@ usage() {
 Usage:
   scripts/patch-initrd-file.sh <input-rd.bin> [output-rd.bin]
 
-Patch a DSM initrd file directly. This does not download or extract a PAT file.
+Patch a DSM initrd file directly without downloading or extracting a PAT file.
 
 Environment:
-  INITRD_WORK_DIR      temp work dir, defaults to build/initrd-file-patch
-  SOC                  Rockchip SoC selector, defaults to rk3399
-  INSTALL_SYNO_HDDMON  replace syno_hddmon.ko, defaults to 1
-  SYNO_HDDMON_KO       replacement syno_hddmon.ko path
+  BOARD                Board profile or alias (e.g. rk3566-wxy-oect, rk3566, rk3399)
+  SOC                  Backward-compatible SoC selector
+  INITRD_WORK_DIR      Temp work dir, defaults to build/<board>/initrd-file-patch
+  INSTALL_SYNO_HDDMON  Replace syno_hddmon.ko, defaults to 1
+  SYNO_HDDMON_KO       Replacement syno_hddmon.ko path
   SYNO_SATA_PCIE_ROOT  SATA pcie_root written into model.dtb
-  SYNO_MAX_DISKS       DSM internal slot count, defaults to 6
+  SYNO_MAX_DISKS       DSM internal slot count, defaults from board profile
 EOF
 }
 
 main() {
   local input_file="${1:-}"
   local output_file="${2:-}"
-  local initrd_work_dir="${INITRD_WORK_DIR:-${WORK_DIR}/initrd-file-patch}"
+  local initrd_work_dir="${INITRD_WORK_DIR:-${BOARD_BUILD_DIR}/initrd-file-patch}"
   local unpacked_dir="${initrd_work_dir}/unpacked"
   local patched_dir="${initrd_work_dir}/patched"
 

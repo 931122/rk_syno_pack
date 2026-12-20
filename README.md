@@ -3,16 +3,23 @@
 本项目用于编译 Rockchip 平台的 DSM 内核、修补 DS423 PAT/initrd，并生成
 可启动的 `boot.img`、Rockchip `update.img` 和 raw eMMC 镜像。
 
-## 支持的平台
+## 支持的板卡
 
-| `SOC` | 板卡 | 内核配置 | 默认 DTB |
-| --- | --- | --- | --- |
-| `rk3399` | FriendlyElec NanoPC-T4 | `rk3399_dsm_defconfig` | `rk3399-nanopc-t4-dsm.dtb` |
-| `rk3566` | WXY/OECT Box | `rk3566_dsm_defconfig` | `rk3566-oec-box-wxy4-dsm.dtb` |
-| `rk3568` | RK3568 EVB1 DDR4 V10 | `rk3568_dsm_defconfig` | `rk3568-evb1-ddr4-v10.dtb` |
+每块板卡的配置统一维护在 `boards/*.conf` 中，各板卡的中间构建目录
+（`build/<board>/`）和输出目录（`output/<board>/`）互相隔离，PAT 下载
+缓存共享在 `build/downloads/`。
 
-未指定 `SOC` 时默认编译 `rk3399`。建议每条构建命令都显式传入
-`SOC`，避免把不同平台的内核、DTB 和 initrd 混在一起。
+| `BOARD` | 别名 / `SOC` | 板卡 | 内核配置 | 默认 DTB | Bootloader |
+| --- | --- | --- | --- | --- | --- |
+| `rk3399-nanopc-t4` | `rk3399` | FriendlyElec NanoPC-T4 | `rk3399_dsm_defconfig` | `rk3399-nanopc-t4-dsm.dtb` | 自编译 U-Boot |
+| `rk3566-wxy-oect` | `rk3566` | WXY/OECT Box | `rk3566_dsm_defconfig` | `rk3566-oec-box-wxy4-dsm.dtb` | Vendor bootloader |
+| `rk3568-evb1` | `rk3568` | RK3568 EVB1 DDR4 V10 | `rk3568_dsm_defconfig` | `rk3568-evb1-ddr4-v10.dtb` | 自编译 U-Boot |
+
+查看当前支持的板卡与默认选中项：
+
+```bash
+./build.sh boards
+```
 
 ## 系统依赖
 
@@ -39,102 +46,119 @@ cd /home/yxl/my_proj/syno
 ./build.sh --help
 ```
 
-### RK3566 WXY/OECT
+### 方式一：先选中默认板卡（推荐）
 
-RK3566 使用 `tools/rkbin/rk3566/wxy-oect/` 中的板级 vendor
-bootloader，不需要编译或替换 U-Boot。推荐按下面的顺序执行：
+只需选中一次（保存在 `build/.board`），之后所有命令都无需重复传 `SOC=` 或 `-b`：
 
 ```bash
+./build.sh select rk3566
+./build.sh status
+./build.sh all
+```
+
+也可以按步骤单独执行：
+
+```bash
+./build.sh kernel
+./build.sh pat
+./build.sh image
+```
+
+### 方式二：命令行指定 `-b`（或兼容旧的 `SOC=` 环境变量）
+
+```bash
+./build.sh -b rk3566 -j "$(nproc)" all
+./build.sh -b rk3399 --pat-version 7.4.1 all
+./build.sh -b rk3568 kernel
+
+# 仍然完全兼容旧的环境变量写法：
 SOC=rk3566 JOBS="$(nproc)" ./build.sh kernel
 SOC=rk3566 DSM_PAT_VERSION=7.4.1 ./build.sh pat
 SOC=rk3566 ./build.sh updateimg
 ```
 
-### RK3399
+构建前可以先预览生效的配置与执行步骤：
 
 ```bash
-SOC=rk3399 JOBS="$(nproc)" ./build.sh all
+./build.sh -b rk3566 --dry-run all
 ```
 
-也可以分步执行：
-
-```bash
-SOC=rk3399 ./build.sh uboot
-SOC=rk3399 JOBS="$(nproc)" ./build.sh kernel
-SOC=rk3399 DSM_PAT_VERSION=7.4.1 ./build.sh pat
-SOC=rk3399 ./build.sh updateimg
-```
-
-### RK3568
-
-```bash
-SOC=rk3568 JOBS="$(nproc)" ./build.sh all
-```
-
-调试时建议分步执行，修改内核后只需重新运行：
-
-```bash
-SOC=rk3568 JOBS="$(nproc)" ./build.sh kernel
-```
-
-## 构建目标
+## 构建命令与选项
 
 ```text
-./build.sh [all|pat|uboot|kernel|updateimg]
+./build.sh [options] [command]
 ```
 
-| target | 作用 |
+常用选项：
+
+| 选项 | 说明 |
 | --- | --- |
-| `kernel` | 应用当前平台 defconfig，编译 `Image`、`Image.gz`、DTB 和全部模块 |
-| `pat` | 下载或读取 DS423 PAT，解包并修补 initrd，生成 `rd.bin` 和 `uInitrd` |
-| `uboot` | 编译当前平台 U-Boot；主要用于 RK3399 和 RK3568 |
-| `updateimg` | 使用已有内核、DTB 和 `uInitrd` 生成启动及烧录镜像 |
-| `all` | 依次执行 `uboot -> kernel -> pat -> updateimg` |
+| `-b, --board <name>` | 指定板卡名或别名（`rk3399`、`rk3566`、`rk3568` 等） |
+| `-j, --jobs <N>` | 内核并行编译任务数，默认 `nproc` |
+| `--pat-version <ver>` | 指定 PAT 版本（`7.4.1` 默认、`7.4`、`7.3.2`） |
+| `--repack-initrd` | 打包 `image` 前从 `pat-rd-patched` 重打包 `uInitrd` |
+| `--dry-run` | 仅打印生效的板卡配置和计划步骤，不实际构建 |
 
-内核应通过 `./build.sh kernel` 编译，不要直接调用内核目录中的
-`make`。构建脚本会选择对应 defconfig、输出目录和 DTB，并清理已失效的
-模块产物。
+构建目标：
 
-## 编译内核
+| command | 作用 |
+| --- | --- |
+| `boards` | 列出所有可用板卡配置 |
+| `select <name>` | 设置默认板卡并保存到 `build/.board` |
+| `status` | 查看当前板卡配置及各阶段产物是否就绪 |
+| `uboot` | 编译当前板卡 U-Boot 并暂存到 `build/<board>/uboot/`；vendor 模式默认受保护 |
+| `kernel` | 应用 defconfig，编译 `Image`、`Image.gz`、DTB 和全部模块 |
+| `pat` | 下载/复用 DS423 PAT，解包修补 initrd，生成 `rd.bin` 和 `uInitrd` |
+| `image` / `updateimg` | 校验板卡一致性与分区容量，生成 `boot.img`、`update.img` 及 raw 镜像 |
+| `all` | 依次执行 `[uboot ->] kernel -> pat -> image`（RK3566 vendor 板自动跳过 `uboot`） |
+| `clean` | 清理当前板卡的 `build/<board>/` 中间目录（保留 `build/downloads/` PAT 缓存） |
+| `clean-all` | 同时清理当前板卡的 `build/<board>/` 和 `output/<board>/` |
 
-基本用法：
+## 目录与产物布局
 
-```bash
-SOC=rk3566 JOBS=32 ./build.sh kernel
-```
-
-默认产物目录为 `build/out/kernel-7.3/`，主要文件包括：
+各板卡产物完全隔离，切换板卡不会互相覆盖或串包：
 
 ```text
-build/out/kernel-7.3/arch/arm64/boot/Image
-build/out/kernel-7.3/arch/arm64/boot/Image.gz
-build/out/kernel-7.3/arch/arm64/boot/dts/rockchip/<DTB_NAME>
-build/out/kernel-7.3/drivers/hwmon/syno_hddmon.ko
+boards/                        板卡声明式配置文件 (*.conf)
+scripts/
+  lib/board.sh                 板卡解析、路径布局与工具链探测
+  build-main.sh                顶层 CLI 调度
+  build-uboot.sh               U-Boot 编译与板卡暂存
+  build-kernel.sh              内核编译与失效模块清理
+  common.sh                    PAT 解包与 initrd 修补库
+  download_and_patch_pat.sh    PAT 下载与修补入口
+  pack-image.sh                boot.img / update.img / raw.img 打包与校验
+  pack-raw-disk-img.sh         raw eMMC 镜像生成（带分区越界校验）
+  pack-updateimg.sh            兼容旧用法的包装脚本
+patches/                       initrd 补丁和 overlay
+
+build/
+  .board                       select 保存的默认板卡
+  downloads/                   跨板卡共享的 PAT 缓存（自动兼容复用旧 build/DSM_*.pat）
+  <board>/
+    kernel/                    该板卡独立内核输出目录
+    uboot/                     该板卡独立 U-Boot 暂存目录
+    pat-extract/               PAT 解包目录
+    pat-rd/                    原始 initrd rootfs
+    pat-rd-patched/            修补后的 initrd rootfs
+    rd.bin                     修补后的 rd.bin
+    uInitrd                    打包镜像使用的 initrd
+    boot-root/                 FAT32 boot 组装目录
+    firmware/                  Rockchip 打包临时目录
+
+output/
+  <board>/
+    boot.img
+    update.img -> <board>-dsm-update_YYYYMMDD.img
+    <board>-dsm-update_YYYYMMDD.img
+    raw.img -> <board>-dsm-raw_YYYYMMDD.img         (仅配置了 RAW_BOOTLOADER_BIN 的板卡)
+    <board>-dsm-raw_YYYYMMDD.img
+    <board>-dsm-raw_YYYYMMDD.img.gz
 ```
-
-覆盖内核源码、输出目录、配置或 DTB：
-
-```bash
-SOC=rk3566 \
-KERNEL_SRC=/path/to/linux-5.10.x \
-KERNEL_BUILD=/path/to/kernel-out \
-KERNEL_DEFCONFIG=rk3566_dsm_defconfig \
-DTB_NAME=rk3566-oec-box-wxy4-dsm.dtb \
-JOBS=32 \
-./build.sh kernel
-```
-
-如果使用自定义 `KERNEL_BUILD`，后续 `pat` 和 `updateimg` 也要传入同一个值。
 
 ## 修补 PAT 和 initrd
 
-默认下载并处理 DS423 DSM 7.4.1-90080：
-
-```bash
-SOC=rk3566 ./build.sh pat
-```
-
-可用的版本选择：
+默认使用 DS423 DSM 7.4.1-90080：
 
 | `DSM_PAT_VERSION` | PAT |
 | --- | --- |
@@ -142,184 +166,62 @@ SOC=rk3566 ./build.sh pat
 | `7.4` 或 `90075` | DSM 7.4-90075 |
 | `7.3`、`7.3.2` 或 `86009` | DSM 7.3.2-86009 |
 
-使用本地 PAT：
+使用本地 PAT 或自定义下载地址：
 
 ```bash
-SOC=rk3566 \
-DSM_PAT_VERSION=7.4.1 \
-PAT_FILE=/path/to/DSM_DS423_90080.pat \
-./build.sh pat
+PAT_FILE=/path/to/DSM_DS423_90080.pat ./build.sh -b rk3566 pat
 ```
 
-使用自定义下载地址：
+直接修补已有 `rd.bin`（跳过 PAT 解包）：
 
 ```bash
-SOC=rk3566 \
-PAT_URL=https://example.com/DSM_DS423_xxxxx.pat \
-PAT_FILE="$PWD/build/DSM_DS423_xxxxx.pat" \
-./build.sh pat
+BOARD=rk3566 scripts/patch-initrd-file.sh /path/to/rd.bin /path/to/rd.bin.patched
 ```
 
-主要产物：
+## 烧录 RK3566 Raw 镜像
 
-```text
-build/pat-extract/          PAT 解包目录
-build/pat-rd/               原始 initrd rootfs
-build/pat-rd-patched/       修补后的 initrd rootfs
-build/rd.bin                修补后的 rd.bin
-build/boot-patched/uInitrd  打包镜像使用的 initrd
-```
+RK3566 WXY/OECT 自动使用 `tools/rkbin/rk3566/wxy-oect/` 中的 vendor bootloader，
+`all` 流程会自动跳过 U-Boot 编译；手动运行 `./build.sh -b rk3566 uboot` 会被拦截保护
+（仅在确认需要覆盖且可 MaskROM 恢复时，通过 `FORCE_UBOOT=1` 强制编译）。
 
-`pat` 阶段会使用当前内核输出中的 `syno_hddmon.ko`，因此第一次完整构建时
-应先执行 `kernel`，再执行 `pat`。
-
-已有 `rd.bin` 时可以跳过 PAT 下载和解包：
-
-```bash
-SOC=rk3566 scripts/patch-initrd-file.sh \
-  /path/to/rd.bin \
-  /path/to/rd.bin.patched
-```
-
-如不需要替换 `syno_hddmon.ko`：
-
-```bash
-SOC=rk3566 INSTALL_SYNO_HDDMON=0 \
-  scripts/patch-initrd-file.sh /path/to/rd.bin
-```
-
-## 编译 U-Boot
-
-RK3399：
-
-```bash
-SOC=rk3399 ./build.sh uboot
-```
-
-主要产物：
-
-```text
-u-boot/rk3399_loader*.bin
-u-boot/uboot.img
-u-boot/trust.img
-```
-
-RK3568：
-
-```bash
-SOC=rk3568 ./build.sh uboot
-```
-
-RK3566 WXY/OECT 只能使用已验证的板级 vendor bootloader。打包脚本会自动
-读取：
-
-```text
-tools/rkbin/rk3566/wxy-oect/MiniLoaderAll.bin
-tools/rkbin/rk3566/wxy-oect/bootloader.bin
-```
-
-不要用通用 RK3566 U-Boot 覆盖该板 bootloader，除非已经准备好通过
-MaskROM 恢复。
-
-## 生成镜像
-
-生成镜像前必须已有当前平台的内核、DTB 和
-`build/boot-patched/uInitrd`：
-
-```bash
-SOC=rk3566 ./build.sh updateimg
-```
-
-通用产物：
-
-```text
-output/dsm/boot.img
-output/firmware/update.img
-output/dsm/<soc>-dsm-update_YYYYMMDD.img
-```
-
-RK3566 还会生成包含 vendor bootloader 和 GPT 的完整 raw 镜像，以及对应的
-gzip 压缩文件：
-
-```text
-output/dsm/rk3566-dsm-raw_YYYYMMDD.img
-output/dsm/rk3566-dsm-raw_YYYYMMDD.img.gz
-```
-
-在 MaskROM/Loader 模式烧写 raw 镜像会覆盖目标 eMMC，请先确认设备：
+烧写 raw 镜像会覆盖目标 eMMC，请先确认设备：
 
 ```bash
 sudo rkdeveloptool db tools/rkbin/rk3566/wxy-oect/MiniLoaderAll.bin
-sudo rkdeveloptool wl 0x0 output/dsm/rk3566-dsm-raw_YYYYMMDD.img
+sudo rkdeveloptool wl 0x0 output/rk3566-wxy-oect/raw.img
 sudo rkdeveloptool rd
 ```
 
-raw 镜像默认大小为 128 MiB，包含 32 MiB `boot` 分区和一个占用剩余空间的
-`userdata` 分区。可在打包时覆盖：
+## 常用环境变量覆盖
 
-```bash
-SOC=rk3566 \
-RAW_IMAGE_SIZE=256M \
-BOOT_PART_SIZE=32M \
-EXTRA_PARTS='rdnew:16M,userdata:0' \
-./build.sh updateimg
-```
-
-## 常用环境变量
+所有板卡配置均支持通过环境变量临时覆盖：
 
 | 变量 | 说明 |
 | --- | --- |
-| `SOC` | `rk3399`、`rk3566` 或 `rk3568`，默认 `rk3399` |
+| `BOARD` / `SOC` | 选择板卡或 SoC（命令行 `-b` 优先级最高） |
 | `JOBS` | 内核并行编译任务数，默认 `nproc` |
 | `DSM_PAT_VERSION` | PAT 版本选择，默认 `7.4.1` |
-| `PAT_FILE` | 本地 PAT 路径 |
-| `PAT_URL` | 自定义 PAT 下载地址 |
-| `KERNEL_SRC` | 内核源码目录，默认 `linux-5.10.x` |
-| `KERNEL_BUILD` | 内核输出目录，默认 `build/out/kernel-7.3` |
-| `KERNEL_DEFCONFIG` | 覆盖当前平台默认 defconfig |
-| `DTB_NAME` | 覆盖当前平台默认 DTB 文件名 |
+| `PAT_FILE` / `PAT_URL` | 本地 PAT 路径 / 自定义下载地址 |
+| `KERNEL_SRC` / `KERNEL_BUILD` | 覆盖内核源码或输出目录 |
+| `KERNEL_DEFCONFIG` / `DTB_NAME` | 覆盖内核配置或 DTB 文件名 |
 | `CROSS_COMPILE` | 覆盖自动检测到的交叉工具链前缀 |
-| `UBOOT_DEFCONFIG` | 覆盖当前平台 U-Boot defconfig |
+| `BOOT_IMG_SIZE` | FAT32 `boot.img` 与 raw `boot` 分区大小，默认 `32M`（自动校验不超分区表上限） |
+| `RAW_IMAGE_SIZE` / `EXTRA_PARTS` | 覆盖 raw 镜像总大小和额外分区（如 `rdnew:16M,userdata:0`） |
 | `SYNO_MAX_DISKS` | initrd 中的 DSM 内置盘位数量，默认 `6` |
-| `SYNO_SATA_PCIE_ROOT` | RK3399/RK3568 SATA HBA 的 `pcie_root` |
-| `SYNO_MAC1` | 固定 LAN1 MAC，12 位十六进制且不带冒号 |
-| `SYNO_SN` | 固定 DSM 序列号 |
-| `SYNO_CUSTOM_SN` | 固定 custom serial，默认跟随 `SYNO_SN` |
+| `SYNO_SATA_PCIE_ROOT` | PCIe SATA HBA 的 `pcie_root` |
+| `SYNO_MAC1` / `SYNO_SN` / `SYNO_CUSTOM_SN` | 固定 LAN1 MAC（12 位无冒号）与序列号 |
 | `SYNO_FW_VERSION` | DSM bootarg 版本标记，默认 `M.115` |
-| `SWIOTLB` | 内核 `swiotlb` bootarg，默认 `32768` |
-| `COHERENT_POOL` | 内核 `coherent_pool` bootarg，默认 `4M` |
-| `DEBUG_BOOTARGS` | 临时追加内核调试参数 |
-| `OUTPUT_DATE` | 输出文件日期，默认 `YYYYMMDD` |
+| `SWIOTLB` / `COHERENT_POOL` / `DEBUG_BOOTARGS` | 内核启动参数覆盖或调试参数追加 |
 
 例如固定身份信息并重新打包：
 
 ```bash
-SOC=rk3566 \
 SYNO_MAC1=021132423001 \
 SYNO_SN=RKG3566DS42301 \
-SYNO_FW_VERSION=M.115 \
-./build.sh updateimg
+./build.sh -b rk3566 image
 ```
 
-## 目录说明
+## 新增板卡
 
-```text
-build.sh                 顶层构建入口
-linux-5.10.x/            DSM/Rockchip 内核源码
-u-boot/                  Rockchip U-Boot 源码
-scripts/                 构建、PAT 和镜像脚本
-patches/                 initrd 补丁和 overlay
-tools/SynoXtract/        PAT 解包工具
-tools/linux_pack/        Rockchip update.img 打包工具
-tools/rkbin/             各 SoC/板卡的 rkbin 与分区描述
-build/                   中间产物和内核输出
-output/                  最终启动及烧录镜像
-```
-
-## 常见注意事项
-
-- 修改内核后执行 `SOC=<soc> ./build.sh kernel`。
-- 修改 initrd 补丁后执行 `SOC=<soc> ./build.sh pat`，再执行 `updateimg`。
-- 切换 `SOC` 后应重新执行 `kernel` 和 `pat`，不要复用上一平台的 initrd。
-- `updateimg` 只使用已有产物，不会自动重新编译内核或重新修补 PAT。
-- RK3566 WXY/OECT 使用 vendor bootloader，正常流程不需要 `uboot` target。
+在 `boards/` 下新增一个 `<board-id>.conf`（可参考现有配置文件），即可直接通过
+`./build.sh -b <board-id> all` 构建，无需修改任何核心脚本。

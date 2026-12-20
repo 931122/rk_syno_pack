@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-WORK_DIR="${PROJECT_DIR}/build"
+COMMON_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/board.sh
+. "${COMMON_SCRIPT_DIR}/lib/board.sh"
+
+# Load board profile when not already loaded by caller.
+if [ -z "${BOARD_CONF:-}" ]; then
+  load_board_profile
+fi
+
+WORK_DIR="${BOARD_BUILD_DIR}"
 BIN_DIR="${PROJECT_DIR}/tools"
 PATCH_ROOT_DIR="${PROJECT_DIR}/patches"
 SYNOXTRACT_BIN="${PROJECT_DIR}/tools/SynoXtract/synoxtract"
-KERNEL_BUILD_DIR="${KERNEL_BUILD:-${PROJECT_DIR}/build/out/kernel-7.3}"
-SYNO_HDDMON_KO="${SYNO_HDDMON_KO:-${KERNEL_BUILD_DIR}/drivers/hwmon/syno_hddmon.ko}"
-ROOT_MODULE_DEP_LINES=()
+SYNO_HDDMON_KO="${SYNO_HDDMON_KO:-${KERNEL_BUILD}/drivers/hwmon/syno_hddmon.ko}"
 
 pat_url_for() {
   case "${1:-7.4.1}" in
@@ -26,39 +31,45 @@ pat_url_for() {
       printf '%s\n' "$1"
       ;;
     *)
-      printf '[syno-rk3399-patchkit] error: unknown DSM PAT version: %s\n' "$1" >&2
+      printf '[pat] error: unknown DSM PAT version: %s\n' "$1" >&2
       exit 1
       ;;
   esac
 }
 
+# Prefer shared build/downloads/, while reusing legacy build/<name>.pat if present.
+default_pat_file_for_url() {
+  local url="$1"
+  local base legacy_path shared_path
+
+  base="$(basename "${url}")"
+  legacy_path="${BUILD_ROOT}/${base}"
+  shared_path="${DOWNLOAD_DIR}/${base}"
+
+  if [ -f "${shared_path}" ]; then
+    printf '%s\n' "${shared_path}"
+  elif [ -f "${legacy_path}" ]; then
+    printf '%s\n' "${legacy_path}"
+  else
+    printf '%s\n' "${shared_path}"
+  fi
+}
+
 DSM_PAT_VERSION_DEFAULT="${DSM_PAT_VERSION:-7.4.1}"
 PAT_URL_DEFAULT="$(pat_url_for "${DSM_PAT_VERSION_DEFAULT}")"
-PAT_FILE_DEFAULT="${WORK_DIR}/$(basename "${PAT_URL_DEFAULT}")"
-PAT_EXTRACT_DIR="${WORK_DIR}/pat-extract"
-PAT_RD_DIR="${WORK_DIR}/pat-rd"
-PATCHED_RD_DIR="${WORK_DIR}/pat-rd-patched"
-PATCHED_RD_BIN="${WORK_DIR}/rd.bin"
-PATCHED_BOOT_DIR="${WORK_DIR}/boot-patched"
+PAT_FILE_DEFAULT="$(default_pat_file_for_url "${PAT_URL_DEFAULT}")"
+PATCHED_BOOT_DIR="${BOARD_BUILD_DIR}"
 
 FALLBACK_PAT_DIR_DEFAULT=""
 FALLBACK_RD_DIR_DEFAULT=""
 
 msg() {
-  printf '[syno-rk3399-patchkit] %s\n' "$*"
+  printf '[pat:%s] %s\n' "${BOARD_ID}" "$*"
 }
 
 die() {
-  printf '[syno-rk3399-patchkit] error: %s\n' "$*" >&2
+  printf '[pat:%s] error: %s\n' "${BOARD_ID}" "$*" >&2
   exit 1
-}
-
-need_cmd() {
-  command -v "$1" >/dev/null 2>&1 || die "missing command: $1"
-}
-
-need_file() {
-  [ -r "$1" ] || die "missing file: $1"
 }
 
 abs_path() {
@@ -75,36 +86,20 @@ abs_path() {
   esac
 }
 
-install_module_file() {
-  local module_path="$1"
-
-  need_file "${module_path}"
-  install -m 0644 "${module_path}" \
-    "${PATCHED_RD_DIR}/usr/lib/modules/$(basename "${module_path}")"
-}
-
-write_root_module_manifest() {
-  local dep_file="${PATCHED_RD_DIR}/usr/lib/modules/rk3399.modules.dep"
-  local dep_line
-
-  if [ "${#ROOT_MODULE_DEP_LINES[@]}" -eq 0 ]; then
-    rm -f "${dep_file}"
-    return 0
-  fi
-
-  : >"${dep_file}"
-  for dep_line in "${ROOT_MODULE_DEP_LINES[@]}"; do
-    printf '%s\n' "${dep_line}" >>"${dep_file}"
-  done
-}
-
-sync_root_modules_to_initrd() {
-  if [ "${#ROOT_MODULE_DEP_LINES[@]}" -eq 0 ]; then
-    msg "no rootfs runtime module overrides"
+decompress_lzma() {
+  if command -v lzma >/dev/null 2>&1; then
+    lzma -dc
   else
-    msg "writing rootfs runtime module manifest"
+    xz --format=lzma -dc
   fi
-  write_root_module_manifest
+}
+
+compress_lzma() {
+  if command -v xz >/dev/null 2>&1; then
+    xz --format=lzma -9
+  else
+    lzma -9 -c
+  fi
 }
 
 copy_initrd_root() {
@@ -141,11 +136,7 @@ unpack_initrd_file() {
   msg "unpacking initrd file: ${initrd_file}"
   (
     cd "${dst_dir}"
-    if command -v lzma >/dev/null 2>&1; then
-      lzma -dc <"${initrd_file}" | cpio -idm --quiet
-    else
-      xz --format=lzma -dc <"${initrd_file}" | cpio -idm --quiet
-    fi
+    decompress_lzma <"${initrd_file}" | cpio -idm --quiet
   )
   [ -f "${dst_dir}/linuxrc.syno.impl" ] || die "failed to unpack initrd file: ${initrd_file}"
   chmod u+r "${dst_dir}/etc/shadow" "${dst_dir}/etc.defaults/shadow" 2>/dev/null || true
@@ -164,13 +155,13 @@ repack_initrd_file() {
   rm -f "${initrd_file}"
   (
     cd "${src_dir}"
-    find . -print | cpio -o -H newc -R root:root --quiet | xz --format=lzma -9 >"${initrd_file}"
+    find . -print | cpio -o -H newc -R root:root --quiet | compress_lzma >"${initrd_file}"
   )
 }
 
 prepare_dirs() {
-  mkdir -p "${WORK_DIR}" "${PAT_EXTRACT_DIR}" "${PAT_RD_DIR}" \
-    "${PATCHED_RD_DIR}" "${PATCHED_BOOT_DIR}"
+  mkdir -p "${DOWNLOAD_DIR}" "${BOARD_BUILD_DIR}" "${PAT_EXTRACT_DIR}" \
+    "${PAT_RD_DIR}" "${PATCHED_RD_DIR}" "${PATCHED_BOOT_DIR}"
 }
 
 apply_patch_series() {
@@ -196,22 +187,28 @@ read_version_key() {
   sed -n "s/^${key}=\"\\([^\"]*\\)\".*/\\1/p" "${file}"
 }
 
-patch_model_dtb_rk3566_sata_slots() {
-  local max_disks="${SYNO_MAX_DISKS:-6}"
-  local model_dtb slot slot_node ahci_node rtk_ahci_node actual
-
+validate_max_disks() {
+  local max_disks="$1"
   case "${max_disks}" in
     ''|*[!0-9]*) die "SYNO_MAX_DISKS must be a positive integer" ;;
   esac
   [ "${max_disks}" -gt 0 ] || die "SYNO_MAX_DISKS must be greater than zero"
+}
 
-  msg "patching initrd model.dtb RK3566 SATA slots 1-${max_disks}"
+patch_model_dtb_rk3566_sata_slots() {
+  local max_disks="${SYNO_MAX_DISKS:-6}"
+  local model_dtb slot port_hex slot_node ahci_node rtk_ahci_node actual
+
+  validate_max_disks "${max_disks}"
+
+  msg "patching initrd model.dtb direct SATA slots 1-${max_disks}"
   for model_dtb in \
     "${PATCHED_RD_DIR}/etc/model.dtb" \
     "${PATCHED_RD_DIR}/etc.defaults/model.dtb"; do
     need_file "${model_dtb}"
 
     for ((slot = 1; slot <= max_disks; slot++)); do
+      printf -v port_hex '%x' "$((slot - 1))"
       slot_node="/internal_slot@${slot}"
       ahci_node="${slot_node}/ahci"
       rtk_ahci_node="${slot_node}/rtk_ahci"
@@ -219,19 +216,19 @@ patch_model_dtb_rk3566_sata_slots() {
       fdtput -cp "${model_dtb}" "${ahci_node}"
       fdtput -cp "${model_dtb}" "${rtk_ahci_node}"
       fdtput -t s "${model_dtb}" "${slot_node}" protocol_type sata
-      fdtput -t x "${model_dtb}" "${ahci_node}" ata_port "$((slot - 1))"
-      fdtput -t x "${model_dtb}" "${rtk_ahci_node}" ata_port "$((slot - 1))"
+      fdtput -t x "${model_dtb}" "${ahci_node}" ata_port "${port_hex}"
+      fdtput -t x "${model_dtb}" "${rtk_ahci_node}" ata_port "${port_hex}"
       fdtput -d "${model_dtb}" "${ahci_node}" pcie_root 2>/dev/null || true
 
       if fdtget -t s "${model_dtb}" "${ahci_node}" pcie_root >/dev/null 2>&1; then
         die "failed to remove ${ahci_node}/pcie_root from ${model_dtb}"
       fi
       actual="$(fdtget -t x "${model_dtb}" "${ahci_node}" ata_port)"
-      [ "${actual}" = "$((slot - 1))" ] || \
-        die "failed to patch ${ahci_node}/ata_port in ${model_dtb}: got ${actual}"
+      [ "${actual}" = "${port_hex}" ] || \
+        die "failed to patch ${ahci_node}/ata_port in ${model_dtb}: expected ${port_hex}, got ${actual}"
       actual="$(fdtget -t x "${model_dtb}" "${rtk_ahci_node}" ata_port)"
-      [ "${actual}" = "$((slot - 1))" ] || \
-        die "failed to patch ${rtk_ahci_node}/ata_port in ${model_dtb}: got ${actual}"
+      [ "${actual}" = "${port_hex}" ] || \
+        die "failed to patch ${rtk_ahci_node}/ata_port in ${model_dtb}: expected ${port_hex}, got ${actual}"
     done
   done
 }
@@ -239,46 +236,50 @@ patch_model_dtb_rk3566_sata_slots() {
 patch_model_dtb_sata_pcie_root() {
   local pcie_root="${SYNO_SATA_PCIE_ROOT:-0000:00:00.0,00.0}"
   local max_disks="${SYNO_MAX_DISKS:-6}"
-  local model_dtb slot slot_node ahci_node actual
+  local model_dtb slot port_hex slot_node ahci_node actual
 
   [ -n "${pcie_root}" ] || die "SYNO_SATA_PCIE_ROOT must not be empty"
   case "${pcie_root}" in
     *[[:space:]]*) die "SYNO_SATA_PCIE_ROOT must not contain whitespace" ;;
   esac
-  case "${max_disks}" in
-    ''|*[!0-9]*) die "SYNO_MAX_DISKS must be a positive integer" ;;
-  esac
-  [ "${max_disks}" -gt 0 ] || die "SYNO_MAX_DISKS must be greater than zero"
+  validate_max_disks "${max_disks}"
 
-  msg "patching initrd model.dtb SATA slots 1-${max_disks} to ${pcie_root}"
+  msg "patching initrd model.dtb PCIe SATA slots 1-${max_disks} to ${pcie_root}"
   for model_dtb in \
     "${PATCHED_RD_DIR}/etc/model.dtb" \
     "${PATCHED_RD_DIR}/etc.defaults/model.dtb"; do
     need_file "${model_dtb}"
 
     for ((slot = 1; slot <= max_disks; slot++)); do
+      printf -v port_hex '%x' "$((slot - 1))"
       slot_node="/internal_slot@${slot}"
       ahci_node="${slot_node}/ahci"
 
       fdtput -cp "${model_dtb}" "${ahci_node}"
       fdtput -t s "${model_dtb}" "${slot_node}" protocol_type sata
       fdtput -t s "${model_dtb}" "${ahci_node}" pcie_root "${pcie_root}"
-      fdtput -t x "${model_dtb}" "${ahci_node}" ata_port "$((slot - 1))"
+      fdtput -t x "${model_dtb}" "${ahci_node}" ata_port "${port_hex}"
 
       actual="$(fdtget -t s "${model_dtb}" "${ahci_node}" pcie_root)"
       [ "${actual}" = "${pcie_root}" ] || \
         die "failed to patch ${ahci_node}/pcie_root in ${model_dtb}: got ${actual}"
+      actual="$(fdtget -t x "${model_dtb}" "${ahci_node}" ata_port)"
+      [ "${actual}" = "${port_hex}" ] || \
+        die "failed to patch ${ahci_node}/ata_port in ${model_dtb}: expected ${port_hex}, got ${actual}"
     done
   done
 }
 
 patch_model_dtb_sata_slots() {
-  case "${SOC:-rk3399}" in
-    rk3566)
+  case "${SATA_SLOT_MODE:-pcie}" in
+    rk3566_direct)
       patch_model_dtb_rk3566_sata_slots
       ;;
-    *)
+    pcie)
       patch_model_dtb_sata_pcie_root
+      ;;
+    *)
+      die "unsupported SATA_SLOT_MODE: ${SATA_SLOT_MODE}"
       ;;
   esac
 }
@@ -299,10 +300,7 @@ patch_synoinfo_disk_count() {
   local max_disks="${SYNO_MAX_DISKS:-6}"
   local synoinfo
 
-  case "${max_disks}" in
-    ''|*[!0-9]*) die "SYNO_MAX_DISKS must be a positive integer" ;;
-  esac
-  [ "${max_disks}" -gt 0 ] || die "SYNO_MAX_DISKS must be greater than zero"
+  validate_max_disks "${max_disks}"
 
   msg "patching initrd synoinfo disk count to ${max_disks}"
   for synoinfo in \
@@ -339,23 +337,29 @@ extract_pat() {
 
   if [ -n "${fallback_rd_dir}" ] && [ -d "${fallback_rd_dir}" ] && [ -f "${fallback_rd_dir}/linuxrc.syno.impl" ]; then
     msg "using fallback extracted rd root: ${fallback_rd_dir}"
-    (
-      cd "${fallback_rd_dir}"
-      tar -cf - .
-    ) | (
-      cd "${PAT_RD_DIR}"
-      tar -xf -
-    )
+    copy_initrd_root "${fallback_rd_dir}" "${PAT_RD_DIR}"
   else
     msg "extracting rd.bin"
     (
       cd "${PAT_RD_DIR}"
-      lzma -dc <"${PAT_EXTRACT_DIR}/rd.bin" 2>/dev/null | cpio -idm --quiet 2>/dev/null || true
+      decompress_lzma <"${PAT_EXTRACT_DIR}/rd.bin" 2>/dev/null | cpio -idm --quiet 2>/dev/null || true
     )
     [ -f "${PAT_RD_DIR}/linuxrc.syno.impl" ] || die "failed to unpack rd.bin"
   fi
 
   chmod u+r "${PAT_RD_DIR}/etc/shadow" "${PAT_RD_DIR}/etc.defaults/shadow" 2>/dev/null || true
+}
+
+write_initrd_meta() {
+  local meta_file="$1"
+  cat > "${meta_file}" <<EOF
+BOARD_ID=${BOARD_ID}
+SOC=${SOC}
+SATA_SLOT_MODE=${SATA_SLOT_MODE}
+SYNO_MAX_DISKS=${SYNO_MAX_DISKS}
+ENABLE_BOOTANIM=${ENABLE_BOOTANIM}
+DSM_PAT_VERSION=${DSM_PAT_VERSION_DEFAULT}
+EOF
 }
 
 patch_initrd_root() {
@@ -374,19 +378,18 @@ patch_initrd_root() {
 
   patch_model_dtb_sata_slots
   patch_synoinfo_disk_count
-  "${PATCH_ROOT_DIR}/0000-rk-initrd-fixes.sh" "${PATCHED_RD_DIR}"
+  ENABLE_BOOTANIM="${ENABLE_BOOTANIM}" SOC="${SOC}" \
+    "${PATCH_ROOT_DIR}/0000-rk-initrd-fixes.sh" "${PATCHED_RD_DIR}"
 
   if [ "${install_syno_hddmon}" = 1 ]; then
-    need_file "${SYNO_HDDMON_KO}"
-    msg "replacing syno_hddmon.ko from kernel build"
+    need_file "${SYNO_HDDMON_KO}" "run './build.sh -b ${BOARD_ID} kernel' first or set INSTALL_SYNO_HDDMON=0"
+    msg "replacing syno_hddmon.ko from ${SYNO_HDDMON_KO}"
     install -m 0644 "${SYNO_HDDMON_KO}" \
       "${PATCHED_RD_DIR}/usr/lib/modules/syno_hddmon.ko"
   else
     msg "skipping syno_hddmon.ko replacement"
   fi
   msg "keeping factory synobios.ko"
-
-  sync_root_modules_to_initrd
 }
 
 apply_patches() {

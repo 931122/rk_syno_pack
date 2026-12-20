@@ -100,7 +100,8 @@ set_synoinfo_kv()
 
 	/bin/grep -v "^${key}=" "$file" > "$tmp" 2>/dev/null || true
 	echo "${key}=\"${value}\"" >> "$tmp"
-	/bin/mv -f "$tmp" "$file"
+	/bin/cat "$tmp" > "$file"
+	/bin/rm -f "$tmp"
 }
 
 copy_model_dtb()
@@ -177,18 +178,23 @@ main()
 {
 	root="${1:-.}"
 	soc="${SOC:-rk3399}"
+	enable_bootanim="${ENABLE_BOOTANIM:-}"
 
 	[ -d "$root" ] || _exit "$root is not a directory"
 
-	case "$soc" in
-		rk3399)
-			install_overlay "$root"
-			install_bootanim_hook "$root"
-			;;
-		*)
-			log "skipping overlay and boot animation for $soc"
-			;;
-	esac
+	if [ -z "$enable_bootanim" ]; then
+		case "$soc" in
+			rk3399) enable_bootanim=1 ;;
+			*)      enable_bootanim=0 ;;
+		esac
+	fi
+
+	if [ "$enable_bootanim" = "1" ]; then
+		install_overlay "$root"
+		install_bootanim_hook "$root"
+	else
+		log "skipping overlay and boot animation for $soc"
+	fi
 	install_model_sync_hook "$root"
 	fix_webman_reboot "$root"
 }

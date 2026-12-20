@@ -2,38 +2,40 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-KERNEL_SRC_DEFAULT="$ROOT_DIR/linux-5.10.x"
-KERNEL_BUILD_DEFAULT="$ROOT_DIR/build/out/kernel-7.3"
+# shellcheck source=lib/board.sh
+. "${SCRIPT_DIR}/lib/board.sh"
 
 usage() {
   cat <<'EOF'
 Usage:
-  ./build.sh [all|pat|uboot|kernel|updateimg]
+  ./build.sh [options] [command]
 
-Targets:
-  pat        download/extract/patch DSM 7.4.1-90080 pat and generate patched rd.bin/uInitrd
-  uboot      build u-boot and loader artifacts locally
-  kernel     build DSM kernel Image/dtb
-  updateimg  generate Rockchip update.img and raw disk image using this project only
-  all        run uboot -> kernel -> pat -> updateimg
+Options:
+  -b, --board <name>      Select board profile or alias (e.g. rk3566, rk3566-wxy-oect, rk3399, rk3568)
+  -j, --jobs <N>          Parallel build jobs (default: nproc)
+  --pat-version <ver>     DSM PAT version: 7.4.1 (default), 7.4, 7.3.2
+  --repack-initrd         Repack pat-rd-patched into uInitrd before image packing
+  --dry-run               Show resolved board config and steps without executing
+  -h, --help              Show this help
 
-Environment:
-  PAT_URL         official PAT URL
-  PAT_FILE        local PAT file path
-  DSM_PAT_VERSION pat selector: 7.4.1 default; 7.4 selects 90075, 7.3 selects 86009
-  KERNEL_SRC      kernel source tree
-  KERNEL_BUILD    kernel build output dir
-  CROSS_COMPILE   aarch64 compiler prefix
-  SOC             Rockchip SoC selector: rk3399, rk3566, rk3568; defaults to rk3399
-  UBOOT_DEFCONFIG u-boot defconfig, defaults from SOC
-  DTB_NAME        DTB file name under arch/arm64/boot/dts/rockchip
-  LOADER_BIN      MiniLoaderAll.bin source path, auto-detected from u-boot when unset
-  RAW_BOOTLOADER_BIN raw bootloader block for rkdeveloptool wl 0x0 image
-  SYNO_SATA_PCIE_ROOT  SATA pcie_root written into initrd model.dtb
-                       defaults to 0000:00:00.0,00.0
-  SYNO_MAX_DISKS       DSM internal slot count written into initrd model.dtb
-                       and synoinfo.conf, defaults to 6
+Commands:
+  boards                  List available board profiles
+  select <name>           Persist default board in build/.board
+  status                  Show active board config and artifact readiness
+  uboot                   Build U-Boot and loader artifacts (blocked on vendor-bootloader boards unless FORCE_UBOOT=1)
+  kernel                  Build kernel Image, Image.gz, DTB, and modules
+  pat                     Download/reuse PAT, patch initrd, and generate rd.bin / uInitrd
+  image, updateimg        Package boot.img, Rockchip update.img, and raw disk image
+  all                     Run [uboot ->] kernel -> pat -> image (auto-skips uboot for vendor boards)
+  clean                   Remove current board build artifacts (keeps build/downloads/ PAT cache)
+  clean-all               Remove current board build artifacts and output/<board>/
+
+Environment (backward compatible):
+  BOARD, SOC, JOBS, DSM_PAT_VERSION, PAT_URL, PAT_FILE,
+  KERNEL_SRC, KERNEL_BUILD, KERNEL_DEFCONFIG, DTB_NAME, CROSS_COMPILE,
+  UBOOT_DEFCONFIG, LOADER_BIN, RAW_BOOTLOADER_BIN, BOOT_IMG_SIZE,
+  SYNO_MAX_DISKS, SYNO_SATA_PCIE_ROOT, SYNO_MAC1, SYNO_SN, SYNO_CUSTOM_SN,
+  SYNO_FW_VERSION, SWIOTLB, COHERENT_POOL, DEBUG_BOOTARGS, OUTPUT_DATE
 EOF
 }
 
@@ -41,54 +43,225 @@ msg() {
   printf '[build] %s\n' "$*"
 }
 
+format_file_status() {
+  local path="$1"
+  if [ -f "${path}" ]; then
+    local size
+    size="$(du -Lh --apparent-size "${path}" | awk '{print $1}')"
+    printf 'READY (%s)  %s\n' "${size}" "${path}"
+  else
+    printf 'MISSING     %s\n' "${path}"
+  fi
+}
+
+print_board_summary() {
+  local raw_state="disabled"
+  if [ -n "${RAW_BOOTLOADER_BIN:-}" ]; then
+    raw_state="enabled (${RAW_BOOTLOADER_BIN})"
+  fi
+  cat <<EOF
+Board:        ${BOARD_ID} (${BOARD_DESC})
+Profile:      ${BOARD_CONF}
+SoC:          ${SOC}
+Kernel:       ${KERNEL_DEFCONFIG} -> ${DTB_NAME}
+U-Boot mode:  ${UBOOT_MODE} (need_uboot=${NEED_UBOOT}, need_trust=${NEED_TRUST})
+SATA mode:    ${SATA_SLOT_MODE} (max_disks=${SYNO_MAX_DISKS})
+Boot anim:    ${ENABLE_BOOTANIM}
+Boot image:   ${BOOT_IMG_SIZE} (raw=${raw_state})
+Build dir:    ${BOARD_BUILD_DIR}
+Output dir:   ${BOARD_OUT_DIR}
+PAT cache:    ${DOWNLOAD_DIR}
+EOF
+}
+
+target_status() {
+  print_board_summary
+  printf '\nArtifacts:\n'
+  printf '  kernel Image:  '
+  format_file_status "${KERNEL_BUILD}/arch/arm64/boot/Image"
+  printf '  kernel DTB:    '
+  format_file_status "${KERNEL_BUILD}/arch/arm64/boot/dts/rockchip/${DTB_NAME}"
+  printf '  syno_hddmon:   '
+  format_file_status "${KERNEL_BUILD}/drivers/hwmon/syno_hddmon.ko"
+  printf '  uInitrd:       '
+  format_file_status "${PATCHED_UINITRD}"
+  if [ "${UBOOT_MODE}" = "vendor" ]; then
+    printf '  vendor loader: '
+    format_file_status "${VENDOR_LOADER_BIN}"
+    printf '  raw loader:    '
+    format_file_status "${RAW_BOOTLOADER_BIN}"
+  else
+    printf '  staged uboot:  '
+    format_file_status "${BOARD_BUILD_DIR}/uboot/uboot.img"
+    printf '  staged loader: '
+    format_file_status "${BOARD_BUILD_DIR}/uboot/MiniLoaderAll.bin"
+  fi
+  printf '  boot.img:      '
+  format_file_status "${BOARD_OUT_DIR}/boot.img"
+  printf '  update.img:    '
+  format_file_status "${BOARD_OUT_DIR}/update.img"
+  if [ -n "${RAW_BOOTLOADER_BIN}" ]; then
+    printf '  raw.img:       '
+    format_file_status "${BOARD_OUT_DIR}/raw.img"
+  fi
+}
+
+target_uboot() {
+  msg "building u-boot for ${BOARD_ID}"
+  "${SCRIPT_DIR}/build-uboot.sh"
+}
+
+target_kernel() {
+  msg "building kernel for ${BOARD_ID}"
+  "${SCRIPT_DIR}/build-kernel.sh"
+}
+
 target_pat() {
-  msg "patching official pat"
-  "$ROOT_DIR/scripts/download_and_patch_pat.sh" \
+  msg "patching official PAT for ${BOARD_ID}"
+  "${SCRIPT_DIR}/download_and_patch_pat.sh" \
     "${PAT_URL:-${DSM_PAT_VERSION:-7.4.1}}" \
     "${PAT_FILE:-}" \
     "${FALLBACK_PAT_DIR:-}" \
     "${FALLBACK_RD_DIR:-}"
 }
 
-target_uboot() {
-  "$SCRIPT_DIR/build-uboot.sh"
+target_image() {
+  local extra_args=()
+  [ "${REPACK_INITRD}" -eq 1 ] && extra_args+=(--repack-initrd)
+  msg "packing images for ${BOARD_ID}"
+  "${SCRIPT_DIR}/pack-image.sh" "${extra_args[@]}"
 }
 
-target_kernel() {
-  msg "building kernel"
-  KERNEL_SRC="${KERNEL_SRC:-$KERNEL_SRC_DEFAULT}" \
-  KERNEL_BUILD="${KERNEL_BUILD:-$KERNEL_BUILD_DEFAULT}" \
-  "$SCRIPT_DIR/pack-updateimg.sh" --kernel-only
+target_clean() {
+  msg "cleaning build directory: ${BOARD_BUILD_DIR}"
+  rm -rf "${BOARD_BUILD_DIR}"
 }
 
-target_updateimg() {
-  msg "packing update.img"
-  KERNEL_SRC="${KERNEL_SRC:-$KERNEL_SRC_DEFAULT}" \
-  KERNEL_BUILD="${KERNEL_BUILD:-$KERNEL_BUILD_DEFAULT}" \
-  "$SCRIPT_DIR/pack-updateimg.sh" --pack-only
+target_clean_all() {
+  target_clean
+  msg "cleaning output directory: ${BOARD_OUT_DIR}"
+  rm -rf "${BOARD_OUT_DIR}"
 }
 
-main() {
-  local target="${1:-all}"
-  case "$target" in
-    pat) target_pat ;;
-    uboot) target_uboot ;;
-    kernel) target_kernel ;;
-    updateimg) target_updateimg ;;
-    all)
-      target_uboot
-      target_kernel
-      target_pat
-      target_updateimg
+OPT_BOARD=""
+OPT_JOBS=""
+OPT_PAT_VERSION=""
+REPACK_INITRD=0
+DRY_RUN=0
+POSITIONAL=()
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -b|--board)
+      [ "$#" -ge 2 ] || board_die "$1 requires a board name"
+      OPT_BOARD="$2"
+      shift 2
+      ;;
+    -j|--jobs)
+      [ "$#" -ge 2 ] || board_die "$1 requires a number"
+      OPT_JOBS="$2"
+      shift 2
+      ;;
+    --pat-version)
+      [ "$#" -ge 2 ] || board_die "$1 requires a version"
+      OPT_PAT_VERSION="$2"
+      shift 2
+      ;;
+    --repack-initrd)
+      REPACK_INITRD=1
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
       ;;
     -h|--help|help)
       usage
+      exit 0
+      ;;
+    --)
+      shift
+      while [ "$#" -gt 0 ]; do
+        POSITIONAL+=("$1")
+        shift
+      done
+      ;;
+    -*)
+      board_die "unknown option: $1 (run './build.sh --help')"
       ;;
     *)
-      usage >&2
-      exit 2
+      POSITIONAL+=("$1")
+      shift
       ;;
   esac
-}
+done
 
-main "$@"
+TARGET="${POSITIONAL[0]:-all}"
+
+case "${TARGET}" in
+  boards|list)
+    list_boards
+    exit 0
+    ;;
+  select)
+    [ "${#POSITIONAL[@]}" -ge 2 ] || board_die "usage: ./build.sh select <board|soc>"
+    select_board "${POSITIONAL[1]}"
+    exit 0
+    ;;
+esac
+
+[ -n "${OPT_JOBS}" ] && export JOBS="${OPT_JOBS}"
+[ -n "${OPT_PAT_VERSION}" ] && export DSM_PAT_VERSION="${OPT_PAT_VERSION}"
+
+load_board_profile "${OPT_BOARD}"
+
+if [ "${DRY_RUN}" -eq 1 ]; then
+  print_board_summary
+  printf '\nPlanned target: %s\n' "${TARGET}"
+  if [ "${TARGET}" = "all" ]; then
+    if [ "${UBOOT_MODE}" = "vendor" ]; then
+      printf 'Planned steps:  [skip uboot: vendor bootloader] -> kernel -> pat -> image\n'
+    else
+      printf 'Planned steps:  uboot -> kernel -> pat -> image\n'
+    fi
+  fi
+  exit 0
+fi
+
+case "${TARGET}" in
+  status)
+    target_status
+    ;;
+  uboot)
+    target_uboot
+    ;;
+  kernel)
+    target_kernel
+    ;;
+  pat)
+    target_pat
+    ;;
+  image|updateimg)
+    target_image
+    ;;
+  all)
+    if [ "${UBOOT_MODE}" = "vendor" ]; then
+      ALLOW_SKIP_VENDOR_UBOOT=1 target_uboot
+    else
+      target_uboot
+    fi
+    target_kernel
+    target_pat
+    target_image
+    ;;
+  clean)
+    target_clean
+    ;;
+  clean-all)
+    target_clean_all
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac
