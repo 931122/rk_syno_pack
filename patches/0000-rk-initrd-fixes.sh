@@ -122,7 +122,10 @@ sync_synoinfo_disk_count()
 	for dir in etc.defaults etc; do
 		[ -d "$RootMnt/$dir" ] || continue
 		set_synoinfo_kv "$RootMnt/$dir/synoinfo.conf" maxdisks "$max_disks"
-		set_synoinfo_kv "$RootMnt/$dir/synoinfo.conf" max_sys_raid_disks "$max_disks"
+		if /bin/grep -q '^max_sys_raid_disks=' "$RootMnt/$dir/synoinfo.conf" 2>/dev/null || \
+		   /bin/grep -q '^supportraid="yes"' "$RootMnt/$dir/synoinfo.conf" 2>/dev/null; then
+			set_synoinfo_kv "$RootMnt/$dir/synoinfo.conf" max_sys_raid_disks "$max_disks"
+		fi
 	done
 }
 

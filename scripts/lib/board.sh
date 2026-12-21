@@ -74,6 +74,20 @@ parse_size_bytes() {
   board_die "invalid size format: ${raw}"
 }
 
+normalize_dsm_model() {
+  local raw="${1:-DS423}"
+  local upper
+  upper="$(printf '%s' "$raw" | tr '[:lower:]' '[:upper:]')"
+  case "$upper" in
+    DS423|DS124)
+      printf '%s\n' "$upper"
+      ;;
+    *)
+      board_die "unsupported DSM model: ${raw} (supported: DS423, DS124)"
+      ;;
+  esac
+}
+
 find_board_conf() {
   local query="$1"
   local conf id aliases alias_item
@@ -194,12 +208,15 @@ load_board_profile() {
   local query="" conf
 
   # Snapshot caller overrides before sourcing the board profile.
+  local _ovr_dsm_model="${DSM_MODEL:-${SYNO_HW_VERSION:-}}"
+  local _ovr_root_device="${ROOT_DEVICE:-}"
   local _ovr_kernel_defconfig="${KERNEL_DEFCONFIG:-}"
   local _ovr_dtb_name="${DTB_NAME:-}"
   local _ovr_uboot_defconfig="${UBOOT_DEFCONFIG:-}"
   local _ovr_uboot_loader_pattern="${UBOOT_LOADER_PATTERN:-}"
   local _ovr_console="${CONSOLE:-}"
   local _ovr_earlycon="${EARLYCON:-}"
+  local _ovr_extlinux_label="${EXTLINUX_LABEL:-}"
   local _ovr_raw_bootloader_bin="${RAW_BOOTLOADER_BIN:-}"
   local _ovr_loader_bin="${LOADER_BIN:-}"
   local _ovr_boot_img_size="${BOOT_IMG_SIZE:-}"
@@ -229,17 +246,40 @@ load_board_profile() {
   BOARD_CONF="${conf}"
 
   # Re-apply caller overrides when explicitly provided.
+  DSM_MODEL="$(normalize_dsm_model "${_ovr_dsm_model:-${DEFAULT_DSM_MODEL:-DS423}}")"
+  DSM_MODEL_LOWER="$(printf '%s' "${DSM_MODEL}" | tr '[:upper:]' '[:lower:]')"
+  SYNO_HW_VERSION="${DSM_MODEL}"
+
+  if [ -n "${_ovr_root_device}" ]; then
+    ROOT_DEVICE="${_ovr_root_device}"
+  elif [ "${DSM_MODEL}" = "DS124" ]; then
+    ROOT_DEVICE="/dev/sata1p1"
+  else
+    ROOT_DEVICE="/dev/md0"
+  fi
+
   [ -n "${_ovr_kernel_defconfig}" ] && KERNEL_DEFCONFIG="${_ovr_kernel_defconfig}"
   [ -n "${_ovr_dtb_name}" ] && DTB_NAME="${_ovr_dtb_name}"
   [ -n "${_ovr_uboot_defconfig}" ] && UBOOT_DEFCONFIG="${_ovr_uboot_defconfig}"
   [ -n "${_ovr_uboot_loader_pattern}" ] && UBOOT_LOADER_PATTERN="${_ovr_uboot_loader_pattern}"
   [ -n "${_ovr_console}" ] && CONSOLE="${_ovr_console}"
   [ -n "${_ovr_earlycon}" ] && EARLYCON="${_ovr_earlycon}"
+  if [ -n "${_ovr_extlinux_label}" ]; then
+    EXTLINUX_LABEL="${_ovr_extlinux_label}"
+  else
+    EXTLINUX_LABEL="${EXTLINUX_LABEL}-${DSM_MODEL}"
+  fi
   [ -n "${_ovr_boot_img_size}" ] && BOOT_IMG_SIZE="${_ovr_boot_img_size}"
   [ -n "${_ovr_boot_start_sector}" ] && BOOT_START_SECTOR="${_ovr_boot_start_sector}"
   [ -n "${_ovr_raw_image_size}" ] && RAW_IMAGE_SIZE="${_ovr_raw_image_size}"
   [ -n "${_ovr_raw_extra_parts}" ] && RAW_EXTRA_PARTS="${_ovr_raw_extra_parts}"
-  [ -n "${_ovr_max_disks}" ] && SYNO_MAX_DISKS="${_ovr_max_disks}" || SYNO_MAX_DISKS="${DEFAULT_MAX_DISKS}"
+  if [ -n "${_ovr_max_disks}" ]; then
+    SYNO_MAX_DISKS="${_ovr_max_disks}"
+  elif [ "${DSM_MODEL}" = "DS124" ]; then
+    SYNO_MAX_DISKS="1"
+  else
+    SYNO_MAX_DISKS="${DEFAULT_MAX_DISKS}"
+  fi
   [ -n "${_ovr_sata_pcie_root}" ] && SYNO_SATA_PCIE_ROOT="${_ovr_sata_pcie_root}" || SYNO_SATA_PCIE_ROOT="${DEFAULT_SATA_PCIE_ROOT}"
   [ -n "${_ovr_enable_bootanim}" ] && ENABLE_BOOTANIM="${_ovr_enable_bootanim}"
 
@@ -254,23 +294,25 @@ load_board_profile() {
   fi
   LOADER_BIN="${_ovr_loader_bin}"
 
-  # Per-board isolated build and output directories.
+  # Per-board shared kernel/uboot build dir, and per-model isolated PAT/image dirs.
   BOARD_BUILD_DIR="${BUILD_ROOT}/${BOARD_ID}"
-  BOARD_OUT_DIR="${OUTPUT_ROOT}/${BOARD_ID}"
+  MODEL_BUILD_DIR="${BOARD_BUILD_DIR}/${DSM_MODEL_LOWER}"
+  BOARD_OUT_DIR="${OUTPUT_ROOT}/${BOARD_ID}/${DSM_MODEL_LOWER}"
 
   KERNEL_SRC="${KERNEL_SRC:-${PROJECT_DIR}/linux-5.10.x}"
   KERNEL_BUILD="${KERNEL_BUILD:-${BOARD_BUILD_DIR}/kernel}"
-  PAT_EXTRACT_DIR="${PAT_EXTRACT_DIR:-${BOARD_BUILD_DIR}/pat-extract}"
-  PAT_RD_DIR="${PAT_RD_DIR:-${BOARD_BUILD_DIR}/pat-rd}"
-  PATCHED_RD_DIR="${INITRD_ROOT:-${PATCHED_RD_DIR:-${BOARD_BUILD_DIR}/pat-rd-patched}}"
-  PATCHED_RD_BIN="${PATCHED_RD_BIN:-${BOARD_BUILD_DIR}/rd.bin}"
-  PATCHED_UINITRD="${PATCHED_UINITRD:-${BOARD_BUILD_DIR}/uInitrd}"
-  BOOT_ROOT="${BOOT_ROOT:-${BOARD_BUILD_DIR}/boot-root}"
-  FIRMWARE_DIR="${FIRMWARE_DIR:-${BOARD_BUILD_DIR}/firmware}"
+  PAT_EXTRACT_DIR="${PAT_EXTRACT_DIR:-${MODEL_BUILD_DIR}/pat-extract}"
+  PAT_RD_DIR="${PAT_RD_DIR:-${MODEL_BUILD_DIR}/pat-rd}"
+  PATCHED_RD_DIR="${INITRD_ROOT:-${PATCHED_RD_DIR:-${MODEL_BUILD_DIR}/pat-rd-patched}}"
+  PATCHED_RD_BIN="${PATCHED_RD_BIN:-${MODEL_BUILD_DIR}/rd.bin}"
+  PATCHED_UINITRD="${PATCHED_UINITRD:-${MODEL_BUILD_DIR}/uInitrd}"
+  BOOT_ROOT="${BOOT_ROOT:-${MODEL_BUILD_DIR}/boot-root}"
+  FIRMWARE_DIR="${FIRMWARE_DIR:-${MODEL_BUILD_DIR}/firmware}"
   CHIP_DIR="${CHIP_DIR:-${PROJECT_DIR}/tools/rkbin/${SOC}}"
   JOBS="${JOBS:-$(nproc)}"
 
   export BOARD="${BOARD_ID}" BOARD_ID SOC BOARD_CONF
+  export DSM_MODEL DSM_MODEL_LOWER SYNO_HW_VERSION ROOT_DEVICE
   export KERNEL_SRC KERNEL_BUILD KERNEL_DEFCONFIG DTB_NAME
   export UBOOT_MODE UBOOT_DEFCONFIG UBOOT_LOADER_PATTERN
   export NEED_UBOOT NEED_TRUST NEED_PARAMETER
@@ -278,7 +320,7 @@ load_board_profile() {
   export CONSOLE EARLYCON EXTRA_BOOTARGS EXTLINUX_LABEL
   export SATA_SLOT_MODE SYNO_MAX_DISKS SYNO_SATA_PCIE_ROOT ENABLE_BOOTANIM
   export BOOT_IMG_SIZE BOOT_START_SECTOR RAW_IMAGE_SIZE RAW_EXTRA_PARTS
-  export BOARD_BUILD_DIR BOARD_OUT_DIR DOWNLOAD_DIR
+  export BOARD_BUILD_DIR MODEL_BUILD_DIR BOARD_OUT_DIR DOWNLOAD_DIR
   export PAT_EXTRACT_DIR PAT_RD_DIR PATCHED_RD_DIR PATCHED_RD_BIN PATCHED_UINITRD
   export BOOT_ROOT FIRMWARE_DIR CHIP_DIR JOBS
 }

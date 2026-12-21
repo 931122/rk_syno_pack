@@ -19,11 +19,11 @@ EOF
 }
 
 log() {
-  printf '[pack:%s] %s\n' "${BOARD_ID:-init}" "$*"
+  printf '[pack:%s:%s] %s\n' "${BOARD_ID:-init}" "${DSM_MODEL_LOWER:-ds423}" "$*"
 }
 
 die() {
-  printf '[pack:%s] error: %s\n' "${BOARD_ID:-init}" "$*" >&2
+  printf '[pack:%s:%s] error: %s\n' "${BOARD_ID:-init}" "${DSM_MODEL_LOWER:-ds423}" "$*" >&2
   exit 1
 }
 
@@ -55,8 +55,9 @@ OUTPUT_DATE="${OUTPUT_DATE:-$(date +%Y%m%d)}"
 KERNEL_IMAGE="${KERNEL_BUILD}/arch/arm64/boot/Image"
 KERNEL_DTB="${KERNEL_BUILD}/arch/arm64/boot/dts/rockchip/${DTB_NAME}"
 BOOT_IMG="${BOARD_OUT_DIR}/boot.img"
-UPDATE_OUT="${BOARD_OUT_DIR}/${UPDATE_BASENAME:-${BOARD_ID}-dsm-update_${OUTPUT_DATE}.img}"
-RAW_UPDATE_OUT="${BOARD_OUT_DIR}/${RAW_UPDATE_BASENAME:-${BOARD_ID}-dsm-raw_${OUTPUT_DATE}.img}"
+UPDATE_OUT="${BOARD_OUT_DIR}/${UPDATE_BASENAME:-${BOARD_ID}-${DSM_MODEL_LOWER}-dsm-update_${OUTPUT_DATE}.img}"
+RAW_UPDATE_OUT="${BOARD_OUT_DIR}/${RAW_UPDATE_BASENAME:-${BOARD_ID}-${DSM_MODEL_LOWER}-dsm-raw_${OUTPUT_DATE}.img}"
+BOOTFILES_OUT="${BOARD_OUT_DIR}/${BOOTFILES_BASENAME:-${BOARD_ID}-${DSM_MODEL_LOWER}-dsm-bootfiles_${OUTPUT_DATE}.tar.gz}"
 
 validate_syno_identity() {
   if [ -n "${SYNO_MAC1}" ]; then
@@ -82,7 +83,7 @@ validate_syno_identity() {
 check_artifact_meta() {
   local meta_file="$1"
   local label="$2"
-  local meta_board="" meta_defconfig=""
+  local meta_board="" meta_defconfig="" meta_model=""
 
   if [ -r "${meta_file}" ]; then
     meta_board="$(sed -n 's/^BOARD_ID=//p' "${meta_file}" | head -n 1)"
@@ -94,6 +95,11 @@ check_artifact_meta() {
       meta_defconfig="$(sed -n 's/^KERNEL_DEFCONFIG=//p' "${meta_file}" | head -n 1)"
       if [ -n "${meta_defconfig}" ] && [ "${meta_defconfig}" != "${KERNEL_DEFCONFIG}" ]; then
         die "kernel config mismatch (${meta_defconfig} != ${KERNEL_DEFCONFIG}); run './build.sh -b ${BOARD_ID} kernel'"
+      fi
+    elif [ "${label}" = "initrd" ]; then
+      meta_model="$(sed -n 's/^DSM_MODEL=//p' "${meta_file}" | head -n 1)"
+      if [ -n "${meta_model}" ] && [ "${meta_model}" != "${DSM_MODEL}" ]; then
+        die "initrd model mismatch (${meta_model} != ${DSM_MODEL}); run './build.sh -b ${BOARD_ID} -m ${DSM_MODEL_LOWER} pat'"
       fi
     fi
     return 0
@@ -202,7 +208,7 @@ check_artifact_meta "${KERNEL_BUILD}/.dsm-meta" "kernel"
 if [ -r "$(dirname "${PATCHED_UINITRD}")/.initrd-meta" ]; then
   check_artifact_meta "$(dirname "${PATCHED_UINITRD}")/.initrd-meta" "initrd"
 else
-  check_artifact_meta "${BOARD_BUILD_DIR}/.initrd-meta" "initrd"
+  check_artifact_meta "${MODEL_BUILD_DIR}/.initrd-meta" "initrd"
 fi
 
 need_file "${CHIP_DIR}/package-file-dsm"
@@ -242,9 +248,9 @@ if [ -n "${SYNO_BOOT_LOGO}" ]; then
 fi
 
 BOOTARGS=(
-  root=/dev/md0
+  root="${ROOT_DEVICE}"
   netif_num=1
-  syno_hw_version=DS423
+  syno_hw_version="${SYNO_HW_VERSION}"
   syno_fw_version="${SYNO_FW_VERSION}"
   uio_pdrv_genirq.of_id=generic-uio
   vender_format_version=2
@@ -290,6 +296,11 @@ EOF
 cp -f "${BOOT_ROOT}/boot/extlinux/extlinux.conf" "${BOOT_ROOT}/extlinux/extlinux.conf"
 
 check_boot_root_fits "${BOOT_IMG_BYTES}"
+
+log "packing extlinux bootfiles tarball"
+tar -C "${BOOT_ROOT}" -czf "${BOOTFILES_OUT}" .
+ln -sfn "$(basename "${BOOTFILES_OUT}")" "${BOARD_OUT_DIR}/bootfiles.tar.gz"
+log "done: ${BOOTFILES_OUT}"
 
 log "building FAT32 boot image (${BOOT_IMG_SIZE})"
 rm -f "${BOOT_IMG}"

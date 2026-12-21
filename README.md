@@ -1,6 +1,6 @@
 # Synology DSM Rockchip 构建工具 (`rk_syno_pack`)
 
-本项目用于构建 Rockchip 平台（RK3566 / RK3568 / RK3399）的 Synology DSM（DS423 `rtd1619b`）内核、修补官方 PAT/initrd，并生成可启动的 `boot.img`、Rockchip `update.img` 和 raw eMMC 镜像。
+本项目用于构建 Rockchip 平台（RK3566 / RK3568 / RK3399）的 Synology DSM（支持 **DS423** 多盘位与 **DS124** 单盘位 `rtd1619b` 机型）内核、修补官方 PAT/initrd，并生成可启动的 `boot.img`、`bootfiles.tar.gz`、Rockchip `update.img` 和 raw eMMC 镜像，内置 GitHub Actions 自动编译与 Release 自动发布工作流。
 
 ## 核心特性
 
@@ -10,7 +10,8 @@
   - Rockchip **MPP 硬件视频编解码**（`rkvdec2` / `rkvenc`，支持 H.264 / HEVC 硬解硬编）、**RGA 2D 加速**（官方 `multi_rga` `/dev/rga`，兼容 `librga 2.x` 与 Jellyfin `scale_rkrga`）与 **RKNPU**（IOMMU 模式）；
   - 内核提供完整的 Rockchip 标准 DMA-BUF Heap 节点（`/dev/dma_heap/system{,-uncached,-dma32,-uncached-dma32}` 与 `/dev/dma_heap/cma{,-uncached,-dma32,-uncached-dma32}`，默认 CMA 128 MiB），并修复了 Linux 5.10 `heap-helpers` 在 IOMMU 下的 `orig_nents` 缓存同步问题，上游原版 `librockchip_mpp` / `librga` 均可零 `rkvdec2 cru reset` 开箱即用；
   - 支持 SATA 直连与非 Synology PMP 多盘位扩展识别。
-- **多板卡隔离构建**：板卡配置统一维护在 `boards/*.conf`，中间产物（`build/<board>/`）与输出镜像（`output/<board>/`）互不干扰，PAT 下载缓存共享于 `build/downloads/`。
+- **双机型原生支持（DS423 & DS124）**：同一板卡编译一次内核即可分别构建 **DS423**（多盘位 `root=/dev/md0`、`maxdisks=6`）和 **DS124**（单盘位 `root=/dev/sata1p1`、`maxdisks=1`）两套完全隔离的引导镜像；
+- **多板卡隔离构建 + GitHub Actions 自动发布**：板卡配置统一维护在 `boards/*.conf`，内核/U-Boot 按板卡共享，PAT/镜像按 `<board>/<model>` 隔离；发布 GitHub Release 后自动并发编译全部板卡的 DS423/DS124 引导并上传附件与 `SHA256SUMS.txt`。
 - **配套媒体与 AI 生态**：
   - 内置 [61-rk-mpp-hwcodec.rules](patches/overlay/usr/lib/udev/rules.d/61-rk-mpp-hwcodec.rules) udev 权限规则，向多媒体服务与普通用户开放 `/dev/mpp_service`、`/dev/dri/*`、`/dev/dma_heap/*`、`/dev/rga`；
   - 内置 [tools/rk_ffmpeg_wrapper](tools/rk_ffmpeg_wrapper/)，可将系统级 FFmpeg 的 `libx264` / `libx265` 透明加速为零拷贝 MPP 硬件编解码，并在不兼容场景自动回退原版 `ffmpeg.syno`；
@@ -84,15 +85,19 @@ sudo apt-get install -y \
 ./build.sh image
 ```
 
-### 方式二：命令行指定 `-b`（或兼容旧的 `SOC=` 环境变量）
+### 方式二：命令行指定 `-b` 与 `-m`（或兼容旧的 `SOC=` 环境变量）
 
 ```bash
-./build.sh -b rk3566 -j "$(nproc)" all
-./build.sh -b rk3399 --pat-version 7.4.1 all
-./build.sh -b rk3568 kernel
+# RK3566 WXY/OECT：构建 DS423（多盘位）或 DS124（单盘位）
+./build.sh -b rk3566 -m ds423 -j "$(nproc)" all
+./build.sh -b rk3566 -m ds124 -j "$(nproc)" all
+
+# 其他板卡同样支持 -m ds423 / -m ds124
+./build.sh -b rk3568 -m ds423 all
+./build.sh -b rk3399 -m ds423 --pat-version 7.4.1 all
 
 # 兼容旧的环境变量写法：
-SOC=rk3566 JOBS="$(nproc)" ./build.sh kernel
+SOC=rk3566 DSM_MODEL=DS124 JOBS="$(nproc)" ./build.sh all
 SOC=rk3566 DSM_PAT_VERSION=7.4.1 ./build.sh pat
 SOC=rk3566 ./build.sh updateimg
 ```
@@ -100,7 +105,7 @@ SOC=rk3566 ./build.sh updateimg
 构建前可先预览生效的配置与执行步骤：
 
 ```bash
-./build.sh -b rk3566 --dry-run all
+./build.sh -b rk3566 -m ds124 --dry-run all
 ```
 
 ---
@@ -116,6 +121,7 @@ SOC=rk3566 ./build.sh updateimg
 | 选项 | 说明 |
 | --- | --- |
 | `-b, --board <name>` | 指定板卡名或别名（`rk3566`、`rk3568`、`rk3399` 等） |
+| `-m, --model <model>` | 指定 DSM 机型：`DS423`（默认，多盘位 `root=/dev/md0`）或 `DS124`（单盘位 `root=/dev/sata1p1`） |
 | `-j, --jobs <N>` | 内核并行编译任务数，默认 `nproc` |
 | `--pat-version <ver>` | 指定 PAT 版本（`7.4.1` 默认、`7.4`、`7.3.2`） |
 | `--repack-initrd` | 打包 `image` 前从 `pat-rd-patched` 重打包 `uInitrd` |
@@ -165,24 +171,27 @@ build/
   .board                       select 保存的默认板卡
   downloads/                   跨板卡共享的 PAT 缓存
   <board>/
-    kernel/                    该板卡独立内核输出目录
-    uboot/                     该板卡独立 U-Boot 暂存目录
-    pat-extract/               PAT 解包目录
-    pat-rd/                    原始 initrd rootfs
-    pat-rd-patched/            修补后的 initrd rootfs
-    rd.bin                     修补后的 rd.bin
-    uInitrd                    打包镜像使用的 initrd
-    boot-root/                 FAT32 boot 组装目录
-    firmware/                  Rockchip 打包临时目录
+    kernel/                    该板卡共享内核输出目录（DS423/DS124 复用）
+    uboot/                     该板卡共享 U-Boot 暂存目录
+    <model>/                   按机型隔离（ds423 / ds124）
+      pat-extract/             PAT 解包目录
+      pat-rd/                  原始 initrd rootfs
+      pat-rd-patched/          修补后的 initrd rootfs
+      rd.bin                   修补后的 rd.bin
+      uInitrd                  打包镜像使用的 initrd
+      boot-root/               FAT32 boot 组装目录
+      firmware/                Rockchip 打包临时目录
 
 output/
   <board>/
-    boot.img
-    update.img -> <board>-dsm-update_YYYYMMDD.img
-    <board>-dsm-update_YYYYMMDD.img
-    raw.img -> <board>-dsm-raw_YYYYMMDD.img         (仅配置了 RAW_BOOTLOADER_BIN 的板卡)
-    <board>-dsm-raw_YYYYMMDD.img
-    <board>-dsm-raw_YYYYMMDD.img.gz
+    <model>/                   按机型隔离（ds423 / ds124）
+      boot.img
+      bootfiles.tar.gz -> <board>-<model>-dsm-bootfiles_YYYYMMDD.tar.gz
+      update.img -> <board>-<model>-dsm-update_YYYYMMDD.img
+      <board>-<model>-dsm-update_YYYYMMDD.img
+      raw.img -> <board>-<model>-dsm-raw_YYYYMMDD.img (仅配置了 RAW_BOOTLOADER_BIN 的板卡)
+      <board>-<model>-dsm-raw_YYYYMMDD.img
+      <board>-<model>-dsm-raw_YYYYMMDD.img.gz
 ```
 
 ---
@@ -211,6 +220,18 @@ BOARD=rk3566 scripts/patch-initrd-file.sh /path/to/rd.bin /path/to/rd.bin.patche
 
 ---
 
+## GitHub Actions 自动编译与 Release 发布
+
+工作流定义在 [`.github/workflows/build-release.yml`](.github/workflows/build-release.yml)：
+
+1. **发布 Release 自动构建并上传资产**：在 GitHub 网页创建并发布一个 Release（或执行 `gh release create v7.4.1-20261221 --generate-notes`），Actions 会自动并发构建全部 3 块板卡（`rk3566-wxy-oect`、`rk3568-evb1`、`rk3399-nanopc-t4`）的 **DS423 + DS124** 两套引导镜像，校验通过后自动上传到该 Release 并生成 `SHA256SUMS.txt`：
+   - `*-raw.img.gz`：整盘 Raw eMMC 镜像（适用于 RK3566 WXY/OECT）
+   - `*-update.img.gz`：Rockchip `update.img` 刷机包
+   - `*-bootfiles.tar.gz`：`extlinux` 引导文件包（含 `Image`、`*.dtb`、`uInitrd`、`extlinux.conf`）
+2. **手动触发构建 (`workflow_dispatch`)**：可在 GitHub Actions 页面自定义 `pat_version`、`boards`、`models`，填写 `release_tag` 即可一键自动创建/更新 Release，留空则仅上传 Actions Artifacts。
+
+---
+
 ## 烧录与远程升级建议
 
 ### 烧录 RK3566 Raw 镜像
@@ -221,7 +242,10 @@ RK3566 WXY/OECT 自动使用 `tools/rkbin/rk3566/wxy-oect/` 中的 vendor bootlo
 
 ```bash
 sudo rkdeveloptool db tools/rkbin/rk3566/wxy-oect/MiniLoaderAll.bin
-sudo rkdeveloptool wl 0x0 output/rk3566-wxy-oect/raw.img
+# DS423 多盘位镜像：
+sudo rkdeveloptool wl 0x0 output/rk3566-wxy-oect/ds423/raw.img
+# 或 DS124 单盘位镜像：
+sudo rkdeveloptool wl 0x0 output/rk3566-wxy-oect/ds124/raw.img
 sudo rkdeveloptool rd
 ```
 
@@ -266,6 +290,8 @@ make -C tools/rk_ffmpeg_wrapper
 | 变量 | 说明 |
 | --- | --- |
 | `BOARD` / `SOC` | 选择板卡或 SoC（命令行 `-b` 优先级最高） |
+| `DSM_MODEL` / `SYNO_HW_VERSION` | 选择 DSM 机型：`DS423`（默认）或 `DS124`（命令行 `-m` 优先级最高） |
+| `ROOT_DEVICE` | 覆盖根分区参数（默认 `DS423` 为 `/dev/md0`，`DS124` 为 `/dev/sata1p1`） |
 | `JOBS` | 内核并行编译任务数，默认 `nproc` |
 | `DSM_PAT_VERSION` | PAT 版本选择，默认 `7.4.1` |
 | `PAT_FILE` / `PAT_URL` | 本地 PAT 路径 / 自定义下载地址 |

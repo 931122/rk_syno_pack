@@ -4,3 +4,4 @@
 [submodule "linux-5.10.x"]
 	path = linux-5.10.x
 	url = https://github.com/931122/rk_syno_kernel.git
+	branch = rk-dsm-port-7.4-90080

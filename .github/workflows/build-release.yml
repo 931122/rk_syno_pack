@@ -1,0 +1,295 @@
+name: Build & Release DSM Rockchip Bootloaders
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      pat_version:
+        description: "DSM PAT version"
+        type: choice
+        default: "7.4.1"
+        options:
+          - "7.4.1"
+          - "7.4"
+          - "7.3.2"
+      boards:
+        description: "Comma-separated boards to build"
+        type: string
+        default: "rk3566-wxy-oect,rk3568-evb1,rk3399-nanopc-t4"
+      models:
+        description: "Comma-separated DSM models to build (ds423,ds124)"
+        type: string
+        default: "ds423,ds124"
+      release_tag:
+        description: "Optional tag to create/update a GitHub Release (leave empty for Actions artifacts only)"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-22.04
+    outputs:
+      boards_json: ${{ steps.plan.outputs.boards_json }}
+      models_csv: ${{ steps.plan.outputs.models_csv }}
+      pat_version: ${{ steps.plan.outputs.pat_version }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+      should_publish: ${{ steps.plan.outputs.should_publish }}
+    steps:
+      - name: Resolve build matrix and release parameters
+        id: plan
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_RELEASE_TAG: ${{ github.event.release.tag_name }}
+          IN_PAT_VERSION: ${{ inputs.pat_version }}
+          IN_BOARDS: ${{ inputs.boards }}
+          IN_MODELS: ${{ inputs.models }}
+          IN_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+
+          if [ "${EVENT_NAME}" = "release" ]; then
+            PAT_VER="7.4.1"
+            BOARDS_CSV="rk3566-wxy-oect,rk3568-evb1,rk3399-nanopc-t4"
+            MODELS_CSV="ds423,ds124"
+            REL_TAG="${EVENT_RELEASE_TAG}"
+            SHOULD_PUB="true"
+          else
+            PAT_VER="${IN_PAT_VERSION:-7.4.1}"
+            BOARDS_CSV="${IN_BOARDS:-rk3566-wxy-oect,rk3568-evb1,rk3399-nanopc-t4}"
+            MODELS_CSV="${IN_MODELS:-ds423,ds124}"
+            REL_TAG="${IN_RELEASE_TAG:-}"
+            if [ -n "${REL_TAG}" ]; then
+              SHOULD_PUB="true"
+            else
+              SHOULD_PUB="false"
+            fi
+          fi
+
+          BOARDS_JSON="$(python3 -c '
+          import json, sys
+          items = [x.strip() for x in sys.argv[1].split(",") if x.strip()]
+          assert items, "boards list must not be empty"
+          print(json.dumps(items))
+          ' "${BOARDS_CSV}")"
+
+          MODELS_NORM="$(python3 -c '
+          import sys
+          allowed = {"ds423", "ds124"}
+          items = [x.strip().lower() for x in sys.argv[1].split(",") if x.strip()]
+          assert items, "models list must not be empty"
+          bad = [x for x in items if x not in allowed]
+          assert not bad, f"unsupported models: {bad}"
+          print(",".join(items))
+          ' "${MODELS_CSV}")"
+
+          echo "boards_json=${BOARDS_JSON}" >> "${GITHUB_OUTPUT}"
+          echo "models_csv=${MODELS_NORM}" >> "${GITHUB_OUTPUT}"
+          echo "pat_version=${PAT_VER}" >> "${GITHUB_OUTPUT}"
+          echo "release_tag=${REL_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "should_publish=${SHOULD_PUB}" >> "${GITHUB_OUTPUT}"
+
+          echo "Planned boards:  ${BOARDS_JSON}"
+          echo "Planned models:  ${MODELS_NORM}"
+          echo "DSM PAT version: ${PAT_VER}"
+          echo "Publish release: ${SHOULD_PUB} (tag=${REL_TAG:-none})"
+
+  build:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        board: ${{ fromJson(needs.prepare.outputs.boards_json) }}
+    steps:
+      - name: Free runner disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        env:
+          BOARD_ID: ${{ matrix.board }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev dwarves \
+            cpio xz-utils patch curl e2fsprogs device-tree-compiler \
+            dosfstools mtools gdisk gzip xxd vim-common \
+            libsodium-dev libmsgpack-dev swig
+
+          if [ "${BOARD_ID}" != "rk3566-wxy-oect" ]; then
+            sudo apt-get install -y --no-install-recommends python2
+            if ! python2 -c "import elftools" >/dev/null 2>&1; then
+              TMP_ELF="$(mktemp -d)"
+              curl -fsSL https://files.pythonhosted.org/packages/source/p/pyelftools/pyelftools-0.27.tar.gz \
+                | tar -xz -C "${TMP_ELF}"
+              sudo mkdir -p /usr/local/lib/python2.7/dist-packages
+              sudo cp -a "${TMP_ELF}"/pyelftools-0.27/elftools /usr/local/lib/python2.7/dist-packages/
+              rm -rf "${TMP_ELF}"
+              python2 -c "import elftools; print('pyelftools OK')"
+            fi
+          fi
+
+      - name: Build SynoXtract CLI
+        run: |
+          set -euo pipefail
+          g++ -O2 -std=c++17 tools/SynoXtract/main.cpp -lsodium -o tools/SynoXtract/synoxtract
+          chmod +x tools/SynoXtract/synoxtract
+
+      - name: Build U-Boot (when required by board)
+        env:
+          BOARD_ID: ${{ matrix.board }}
+        run: |
+          set -euo pipefail
+          ALLOW_SKIP_VENDOR_UBOOT=1 ./build.sh -b "${BOARD_ID}" uboot
+
+      - name: Build kernel Image, DTB, and modules
+        env:
+          BOARD_ID: ${{ matrix.board }}
+        run: |
+          set -euo pipefail
+          ./build.sh -b "${BOARD_ID}" -j "$(nproc)" kernel
+
+      - name: Patch PAT and package images for each DSM model
+        env:
+          BOARD_ID: ${{ matrix.board }}
+          MODELS_CSV: ${{ needs.prepare.outputs.models_csv }}
+          PAT_VERSION: ${{ needs.prepare.outputs.pat_version }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="${GITHUB_WORKSPACE}/dist/${BOARD_ID}"
+          mkdir -p "${STAGE_DIR}"
+
+          IFS=',' read -r -a MODELS <<< "${MODELS_CSV}"
+          for model in "${MODELS[@]}"; do
+            model_upper="$(printf '%s' "${model}" | tr '[:lower:]' '[:upper:]')"
+            echo "::group::Building ${BOARD_ID} / ${model_upper} (DSM ${PAT_VERSION})"
+
+            ./build.sh -b "${BOARD_ID}" -m "${model}" --pat-version "${PAT_VERSION}" pat
+            ./build.sh -b "${BOARD_ID}" -m "${model}" --pat-version "${PAT_VERSION}" image
+
+            OUT_DIR="output/${BOARD_ID}/${model}"
+            MODEL_BUILD="build/${BOARD_ID}/${model}"
+            PREFIX="${BOARD_ID}-${model}-dsm${PAT_VERSION}"
+
+            # Sanity assertions on generated boot config & patched initrd
+            EXTLINUX="${MODEL_BUILD}/boot-root/extlinux/extlinux.conf"
+            SYNOINFO="${MODEL_BUILD}/pat-rd-patched/etc.defaults/synoinfo.conf"
+            MODEL_DTB="${MODEL_BUILD}/pat-rd-patched/etc.defaults/model.dtb"
+
+            grep -q "syno_hw_version=${model_upper}" "${EXTLINUX}"
+            if [ "${model}" = "ds124" ]; then
+              grep -q "root=/dev/sata1p1" "${EXTLINUX}"
+              grep -q '^unique="synology_rtd1619b_ds124"' "${SYNOINFO}"
+              grep -q '^maxdisks="1"' "${SYNOINFO}"
+            else
+              grep -q "root=/dev/md0" "${EXTLINUX}"
+              grep -q '^unique="synology_rtd1619b_ds423"' "${SYNOINFO}"
+            fi
+            test "$(fdtget -t x "${MODEL_DTB}" /internal_slot@1/ahci ata_port)" = "0"
+
+            cp -L "${OUT_DIR}/bootfiles.tar.gz" "${STAGE_DIR}/${PREFIX}-bootfiles.tar.gz"
+            gzip -c -n "$(readlink -f "${OUT_DIR}/update.img")" > "${STAGE_DIR}/${PREFIX}-update.img.gz"
+
+            if [ -f "${OUT_DIR}/raw.img" ]; then
+              RAW_REAL="$(readlink -f "${OUT_DIR}/raw.img")"
+              cp -f "${RAW_REAL}.gz" "${STAGE_DIR}/${PREFIX}-raw.img.gz"
+            fi
+
+            # Free per-model unpacked PAT directories before next model
+            rm -rf "${MODEL_BUILD}/pat-extract" "${MODEL_BUILD}/pat-rd" "${MODEL_BUILD}/pat-rd-patched"
+            echo "::endgroup::"
+          done
+
+          ls -lh "${STAGE_DIR}"
+
+      - name: Upload board artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-${{ matrix.board }}
+          path: dist/${{ matrix.board }}/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download all board artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-assets-*
+          merge-multiple: true
+          path: dist
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Upload combined build bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsm-bootloaders-dsm${{ needs.prepare.outputs.pat_version }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish assets to GitHub Release
+        if: needs.prepare.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REL_TAG: ${{ needs.prepare.outputs.release_tag }}
+          PAT_VERSION: ${{ needs.prepare.outputs.pat_version }}
+          MODELS_CSV: ${{ needs.prepare.outputs.models_csv }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "${REL_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "Uploading assets to existing release ${REL_TAG}..."
+            gh release upload "${REL_TAG}" dist/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --clobber
+          else
+            echo "Creating new release ${REL_TAG}..."
+            NOTES_FILE="$(mktemp)"
+            cat > "${NOTES_FILE}" <<EOF
+          ## Rockchip Synology DSM Bootloaders (${REL_TAG})
+
+          - **DSM PAT 基线**：\`${PAT_VERSION}\`
+          - **包含机型**：\`${MODELS_CSV}\`（DS423 多盘位 \`root=/dev/md0\` + DS124 单盘位 \`root=/dev/sata1p1\`）
+          - **内核基线**：Synology \`7.4-90080\` Linux 5.10.55（含 Rockchip MPP、RKNPU、官方 \`multi_rga\` \`/dev/rga\` 及完整 \`/dev/dma_heap/{system,cma}*\` 支持）
+
+          ### 文件说明
+          - \`*-raw.img.gz\`：整盘 Raw eMMC 镜像（适用于 RK3566 WXY/OECT，解压后通过 \`rkdeveloptool wl 0x0\` 烧录）
+          - \`*-update.img.gz\`：Rockchip \`update.img\` 刷机包（解压后通过 \`rkdeveloptool\` / RKDevTool 烧录）
+          - \`*-bootfiles.tar.gz\`：\`extlinux\` 引导文件包（内含 \`Image\`、\`*.dtb\`、\`uInitrd\`、\`extlinux.conf\`，适用于双系统直接更新引导）
+          - \`SHA256SUMS.txt\`：全部文件 SHA256 校验值
+          EOF
+            sed -i 's/^          //' "${NOTES_FILE}"
+            gh release create "${REL_TAG}" dist/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "DSM ${PAT_VERSION} Rockchip Bootloaders (${REL_TAG})" \
+              --notes-file "${NOTES_FILE}"
+            rm -f "${NOTES_FILE}"
+          fi

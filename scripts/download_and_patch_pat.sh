@@ -39,8 +39,8 @@ extract_pat "${PAT_FILE}" "${FALLBACK_PAT_DIR}" "${FALLBACK_RD_DIR}"
 apply_patches
 repack_rd
 cp -f "${PATCHED_RD_BIN}" "${PATCHED_UINITRD}"
-write_initrd_meta "${BOARD_BUILD_DIR}/.initrd-meta"
+write_initrd_meta "${MODEL_BUILD_DIR}/.initrd-meta"
 
-msg "done"
+msg "done (model=${DSM_MODEL} root=${ROOT_DEVICE} max_disks=${SYNO_MAX_DISKS})"
 msg "patched rd.bin: ${PATCHED_RD_BIN}"
 msg "uInitrd:        ${PATCHED_UINITRD}"

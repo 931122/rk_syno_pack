@@ -10,28 +10,31 @@ if [ -z "${BOARD_CONF:-}" ]; then
   load_board_profile
 fi
 
-WORK_DIR="${BOARD_BUILD_DIR}"
+WORK_DIR="${MODEL_BUILD_DIR}"
 BIN_DIR="${PROJECT_DIR}/tools"
 PATCH_ROOT_DIR="${PROJECT_DIR}/patches"
-SYNOXTRACT_BIN="${PROJECT_DIR}/tools/SynoXtract/synoxtract"
+SYNOXTRACT_DIR="${PROJECT_DIR}/tools/SynoXtract"
+SYNOXTRACT_BIN="${SYNOXTRACT_DIR}/synoxtract"
 SYNO_HDDMON_KO="${SYNO_HDDMON_KO:-${KERNEL_BUILD}/drivers/hwmon/syno_hddmon.ko}"
 
 pat_url_for() {
-  case "${1:-7.4.1}" in
+  local ver="${1:-7.4.1}"
+  local model="${DSM_MODEL:-DS423}"
+  case "${ver}" in
     7.3|7.3.2|86009)
-      printf '%s\n' 'https://global.synologydownload.com/download/DSM/release/7.3.2/86009/DSM_DS423_86009.pat'
+      printf 'https://global.synologydownload.com/download/DSM/release/7.3.2/86009/DSM_%s_86009.pat\n' "${model}"
       ;;
     7.4|90075)
-      printf '%s\n' 'https://global.synologydownload.com/download/DSM/release/7.4/90075/DSM_DS423_90075.pat'
+      printf 'https://global.synologydownload.com/download/DSM/release/7.4/90075/DSM_%s_90075.pat\n' "${model}"
       ;;
     7.4.1|90080)
-      printf '%s\n' 'https://global.synologydownload.com/download/DSM/release/7.4.1/90080/DSM_DS423_90080.pat'
+      printf 'https://global.synologydownload.com/download/DSM/release/7.4.1/90080/DSM_%s_90080.pat\n' "${model}"
       ;;
     http://*|https://*)
-      printf '%s\n' "$1"
+      printf '%s\n' "${ver}"
       ;;
     *)
-      printf '[pat] error: unknown DSM PAT version: %s\n' "$1" >&2
+      printf '[pat] error: unknown DSM PAT version: %s\n' "${ver}" >&2
       exit 1
       ;;
   esac
@@ -58,18 +61,28 @@ default_pat_file_for_url() {
 DSM_PAT_VERSION_DEFAULT="${DSM_PAT_VERSION:-7.4.1}"
 PAT_URL_DEFAULT="$(pat_url_for "${DSM_PAT_VERSION_DEFAULT}")"
 PAT_FILE_DEFAULT="$(default_pat_file_for_url "${PAT_URL_DEFAULT}")"
-PATCHED_BOOT_DIR="${BOARD_BUILD_DIR}"
+PATCHED_BOOT_DIR="${MODEL_BUILD_DIR}"
 
 FALLBACK_PAT_DIR_DEFAULT=""
 FALLBACK_RD_DIR_DEFAULT=""
 
 msg() {
-  printf '[pat:%s] %s\n' "${BOARD_ID}" "$*"
+  printf '[pat:%s:%s] %s\n' "${BOARD_ID}" "${DSM_MODEL_LOWER}" "$*"
 }
 
 die() {
-  printf '[pat:%s] error: %s\n' "${BOARD_ID}" "$*" >&2
+  printf '[pat:%s:%s] error: %s\n' "${BOARD_ID}" "${DSM_MODEL_LOWER}" "$*" >&2
   exit 1
+}
+
+ensure_synoxtract() {
+  if [ -x "${SYNOXTRACT_BIN}" ]; then
+    return 0
+  fi
+  need_file "${SYNOXTRACT_DIR}/main.cpp" "run 'git submodule update --init --recursive'"
+  need_cmd g++
+  msg "building SynoXtract CLI from ${SYNOXTRACT_DIR}/main.cpp"
+  g++ -O2 -std=c++17 "${SYNOXTRACT_DIR}/main.cpp" -lsodium -o "${SYNOXTRACT_BIN}"
 }
 
 abs_path() {
@@ -160,7 +173,7 @@ repack_initrd_file() {
 }
 
 prepare_dirs() {
-  mkdir -p "${DOWNLOAD_DIR}" "${BOARD_BUILD_DIR}" "${PAT_EXTRACT_DIR}" \
+  mkdir -p "${DOWNLOAD_DIR}" "${BOARD_BUILD_DIR}" "${MODEL_BUILD_DIR}" "${PAT_EXTRACT_DIR}" \
     "${PAT_RD_DIR}" "${PATCHED_RD_DIR}" "${PATCHED_BOOT_DIR}"
 }
 
@@ -308,7 +321,9 @@ patch_synoinfo_disk_count() {
     "${PATCHED_RD_DIR}/etc.defaults/synoinfo.conf"; do
     need_file "${synoinfo}"
     set_synoinfo_kv "${synoinfo}" maxdisks "${max_disks}"
-    set_synoinfo_kv "${synoinfo}" max_sys_raid_disks "${max_disks}"
+    if grep -q '^max_sys_raid_disks=' "${synoinfo}" || grep -q '^supportraid="yes"' "${synoinfo}"; then
+      set_synoinfo_kv "${synoinfo}" max_sys_raid_disks "${max_disks}"
+    fi
   done
 }
 
@@ -320,6 +335,7 @@ extract_pat() {
   rm -rf "${PAT_EXTRACT_DIR}" "${PAT_RD_DIR}"
   mkdir -p "${PAT_EXTRACT_DIR}" "${PAT_RD_DIR}"
 
+  ensure_synoxtract
   msg "extracting pat: ${pat_file}"
   [ -x "${SYNOXTRACT_BIN}" ] || die "missing SynoXtract binary: ${SYNOXTRACT_BIN}"
   if ! "${SYNOXTRACT_BIN}" -i "${pat_file}" -d "${PAT_EXTRACT_DIR}"; then
@@ -355,6 +371,8 @@ write_initrd_meta() {
   cat > "${meta_file}" <<EOF
 BOARD_ID=${BOARD_ID}
 SOC=${SOC}
+DSM_MODEL=${DSM_MODEL}
+ROOT_DEVICE=${ROOT_DEVICE}
 SATA_SLOT_MODE=${SATA_SLOT_MODE}
 SYNO_MAX_DISKS=${SYNO_MAX_DISKS}
 ENABLE_BOOTANIM=${ENABLE_BOOTANIM}

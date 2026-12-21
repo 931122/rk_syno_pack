@@ -12,6 +12,7 @@ Usage:
 
 Options:
   -b, --board <name>      Select board profile or alias (e.g. rk3566, rk3566-wxy-oect, rk3399, rk3568)
+  -m, --model <model>     Select DSM model: DS423 (default, multi-bay) or DS124 (1-bay)
   -j, --jobs <N>          Parallel build jobs (default: nproc)
   --pat-version <ver>     DSM PAT version: 7.4.1 (default), 7.4, 7.3.2
   --repack-initrd         Repack pat-rd-patched into uInitrd before image packing
@@ -31,9 +32,9 @@ Commands:
   clean-all               Remove current board build artifacts and output/<board>/
 
 Environment (backward compatible):
-  BOARD, SOC, JOBS, DSM_PAT_VERSION, PAT_URL, PAT_FILE,
-  KERNEL_SRC, KERNEL_BUILD, KERNEL_DEFCONFIG, DTB_NAME, CROSS_COMPILE,
-  UBOOT_DEFCONFIG, LOADER_BIN, RAW_BOOTLOADER_BIN, BOOT_IMG_SIZE,
+  BOARD, SOC, DSM_MODEL, SYNO_HW_VERSION, ROOT_DEVICE, JOBS, DSM_PAT_VERSION,
+  PAT_URL, PAT_FILE, KERNEL_SRC, KERNEL_BUILD, KERNEL_DEFCONFIG, DTB_NAME,
+  CROSS_COMPILE, UBOOT_DEFCONFIG, LOADER_BIN, RAW_BOOTLOADER_BIN, BOOT_IMG_SIZE,
   SYNO_MAX_DISKS, SYNO_SATA_PCIE_ROOT, SYNO_MAC1, SYNO_SN, SYNO_CUSTOM_SN,
   SYNO_FW_VERSION, SWIOTLB, COHERENT_POOL, DEBUG_BOOTARGS, OUTPUT_DATE
 EOF
@@ -63,12 +64,13 @@ print_board_summary() {
 Board:        ${BOARD_ID} (${BOARD_DESC})
 Profile:      ${BOARD_CONF}
 SoC:          ${SOC}
+DSM model:    ${DSM_MODEL} (root=${ROOT_DEVICE}, max_disks=${SYNO_MAX_DISKS})
 Kernel:       ${KERNEL_DEFCONFIG} -> ${DTB_NAME}
 U-Boot mode:  ${UBOOT_MODE} (need_uboot=${NEED_UBOOT}, need_trust=${NEED_TRUST})
 SATA mode:    ${SATA_SLOT_MODE} (max_disks=${SYNO_MAX_DISKS})
 Boot anim:    ${ENABLE_BOOTANIM}
 Boot image:   ${BOOT_IMG_SIZE} (raw=${raw_state})
-Build dir:    ${BOARD_BUILD_DIR}
+Build dir:    ${BOARD_BUILD_DIR} (model=${MODEL_BUILD_DIR})
 Output dir:   ${BOARD_OUT_DIR}
 PAT cache:    ${DOWNLOAD_DIR}
 EOF
@@ -98,6 +100,8 @@ target_status() {
   fi
   printf '  boot.img:      '
   format_file_status "${BOARD_OUT_DIR}/boot.img"
+  printf '  bootfiles:     '
+  format_file_status "${BOARD_OUT_DIR}/bootfiles.tar.gz"
   printf '  update.img:    '
   format_file_status "${BOARD_OUT_DIR}/update.img"
   if [ -n "${RAW_BOOTLOADER_BIN}" ]; then
@@ -139,11 +143,12 @@ target_clean() {
 
 target_clean_all() {
   target_clean
-  msg "cleaning output directory: ${BOARD_OUT_DIR}"
-  rm -rf "${BOARD_OUT_DIR}"
+  msg "cleaning output directory: ${OUTPUT_ROOT}/${BOARD_ID}"
+  rm -rf "${OUTPUT_ROOT}/${BOARD_ID}"
 }
 
 OPT_BOARD=""
+OPT_MODEL=""
 OPT_JOBS=""
 OPT_PAT_VERSION=""
 REPACK_INITRD=0
@@ -155,6 +160,11 @@ while [ "$#" -gt 0 ]; do
     -b|--board)
       [ "$#" -ge 2 ] || board_die "$1 requires a board name"
       OPT_BOARD="$2"
+      shift 2
+      ;;
+    -m|--model)
+      [ "$#" -ge 2 ] || board_die "$1 requires a DSM model (DS423 or DS124)"
+      OPT_MODEL="$2"
       shift 2
       ;;
     -j|--jobs)
@@ -210,6 +220,7 @@ case "${TARGET}" in
     ;;
 esac
 
+[ -n "${OPT_MODEL}" ] && export DSM_MODEL="${OPT_MODEL}"
 [ -n "${OPT_JOBS}" ] && export JOBS="${OPT_JOBS}"
 [ -n "${OPT_PAT_VERSION}" ] && export DSM_PAT_VERSION="${OPT_PAT_VERSION}"
 
