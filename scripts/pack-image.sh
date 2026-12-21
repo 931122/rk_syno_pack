@@ -302,10 +302,17 @@ tar -C "${BOOT_ROOT}" -czf "${BOOTFILES_OUT}" .
 ln -sfn "$(basename "${BOOTFILES_OUT}")" "${BOARD_OUT_DIR}/bootfiles.tar.gz"
 log "done: ${BOOTFILES_OUT}"
 
-log "building FAT32 boot image (${BOOT_IMG_SIZE})"
+FAT_BITS=32
+if [ "${BOOT_IMG_BYTES}" -lt $((64 * 1024 * 1024)) ]; then
+  # FAT32 requires >= 65525 clusters (~33 MiB+); smaller images must use FAT16
+  # so mkfs.vfat, mtools >= 4.0.33, and U-Boot all agree on the filesystem type.
+  FAT_BITS=16
+fi
+
+log "building FAT${FAT_BITS} boot image (${BOOT_IMG_SIZE})"
 rm -f "${BOOT_IMG}"
 truncate -s "${BOOT_IMG_SIZE}" "${BOOT_IMG}"
-mkfs.vfat -F 32 -n DSMBOOT "${BOOT_IMG}" >/dev/null
+mkfs.vfat -F "${FAT_BITS}" -n DSMBOOT "${BOOT_IMG}" >/dev/null
 MTOOLS_SKIP_CHECK=1 mcopy -i "${BOOT_IMG}" -s "${BOOT_ROOT}"/* ::/
 
 log "preparing Rockchip firmware staging dir"
