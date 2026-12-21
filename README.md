@@ -1,19 +1,30 @@
-# Synology DSM Rockchip 构建工具
+# Synology DSM Rockchip 构建工具 (`rk_syno_pack`)
 
-本项目用于编译 Rockchip 平台的 DSM 内核、修补 DS423 PAT/initrd，并生成
-可启动的 `boot.img`、Rockchip `update.img` 和 raw eMMC 镜像。
+本项目用于构建 Rockchip 平台（RK3566 / RK3568 / RK3399）的 Synology DSM（DS423 `rtd1619b`）内核、修补官方 PAT/initrd，并生成可启动的 `boot.img`、Rockchip `update.img` 和 raw eMMC 镜像。
+
+## 核心特性
+
+- **DSM 7.4-90080 内核基线**：内核子模块 [`linux-5.10.x`](https://github.com/931122/rk_syno_kernel) 默认跟踪 `rk-dsm-port-7.4-90080` 分支（基于 Synology 官方 `7.4-90080` GPL Linux 5.10.55 源码，保留旧分支 `rk-dsm-port-7.3-86009` 供回退）。
+- **Rockchip 硬件完整适配（RK3566/RK3568 已实机验证）**：
+  - ARM SCMI CPU 调频（默认 `schedutil`，最高 1.8 GHz）与温控；
+  - Rockchip **MPP 硬件视频编解码**（`rkvdec2` / `rkvenc`，支持 H.264 / HEVC 硬解硬编）与 **RKNPU**（IOMMU 模式）；
+  - 内核提供标准 4 个 DMA-BUF Heap 节点（`/dev/dma_heap/system`、`system-uncached`、`system-dma32`、`system-uncached-dma32`），并修复了 Linux 5.10 `heap-helpers` 在 IOMMU 下的 `orig_nents` 缓存同步问题，上游原版 `librockchip_mpp` 亦可零 `rkvdec2 cru reset` 开箱即用；
+  - 支持 SATA 直连与非 Synology PMP 多盘位扩展识别。
+- **多板卡隔离构建**：板卡配置统一维护在 `boards/*.conf`，中间产物（`build/<board>/`）与输出镜像（`output/<board>/`）互不干扰，PAT 下载缓存共享于 `build/downloads/`。
+- **配套媒体与 AI 生态**：
+  - 内置 [61-rk-mpp-hwcodec.rules](patches/overlay/usr/lib/udev/rules.d/61-rk-mpp-hwcodec.rules) udev 权限规则，向多媒体服务与普通用户开放 `/dev/mpp_service`、`/dev/dri/*`、`/dev/dma_heap/*`、`/dev/rga`；
+  - 内置 [tools/rk_ffmpeg_wrapper](tools/rk_ffmpeg_wrapper/)，可将系统级 FFmpeg 的 `libx264` / `libx265` 透明加速为零拷贝 MPP 硬件编解码，并在不兼容场景自动回退原版 `ffmpeg.syno`；
+  - Surveillance Station 的 **MPP + RKNPU 动作检测引擎**已拆分为独立仓库 [`931122/rk_syno_npu_motion`](https://github.com/931122/rk_syno_npu_motion)，支持在 DSM 上一键安装。
+
+---
 
 ## 支持的板卡
 
-每块板卡的配置统一维护在 `boards/*.conf` 中，各板卡的中间构建目录
-（`build/<board>/`）和输出目录（`output/<board>/`）互相隔离，PAT 下载
-缓存共享在 `build/downloads/`。
-
 | `BOARD` | 别名 / `SOC` | 板卡 | 内核配置 | 默认 DTB | Bootloader |
 | --- | --- | --- | --- | --- | --- |
-| `rk3399-nanopc-t4` | `rk3399` | FriendlyElec NanoPC-T4 | `rk3399_dsm_defconfig` | `rk3399-nanopc-t4-dsm.dtb` | 自编译 U-Boot |
-| `rk3566-wxy-oect` | `rk3566` | WXY/OECT Box | `rk3566_dsm_defconfig` | `rk3566-oec-box-wxy4-dsm.dtb` | Vendor bootloader |
+| `rk3566-wxy-oect` | `rk3566` / `wxy-oect` / `oec-box` | WXY/OECT Box | `rk3566_dsm_defconfig` | `rk3566-oec-box-wxy4-dsm.dtb` | Vendor bootloader |
 | `rk3568-evb1` | `rk3568` | RK3568 EVB1 DDR4 V10 | `rk3568_dsm_defconfig` | `rk3568-evb1-ddr4-v10.dtb` | 自编译 U-Boot |
+| `rk3399-nanopc-t4` | `rk3399` | FriendlyElec NanoPC-T4 | `rk3399_dsm_defconfig` | `rk3399-nanopc-t4-dsm.dtb` | 自编译 U-Boot |
 
 查看当前支持的板卡与默认选中项：
 
@@ -21,9 +32,24 @@
 ./build.sh boards
 ```
 
-## 系统依赖
+---
 
-在 Debian/Ubuntu 主机上安装：
+## 环境准备
+
+### 1. 克隆仓库（含内核子模块）
+
+```bash
+git clone --recursive https://github.com/931122/rk_syno_pack.git
+cd rk_syno_pack
+```
+
+如果已克隆主仓库但尚未拉取子模块：
+
+```bash
+git submodule update --init --recursive
+```
+
+### 2. 安装构建依赖（Debian / Ubuntu）
 
 ```bash
 sudo apt-get update
@@ -34,21 +60,15 @@ sudo apt-get install -y \
   libsodium-dev libmsgpack-dev
 ```
 
-项目已包含 AArch64 交叉工具链、`SynoXtract` 和 Rockchip 打包工具，
-通常不需要单独配置 `CROSS_COMPILE`。
+仓库已包含 AArch64 交叉工具链、`SynoXtract` 与 Rockchip 打包工具，通常无需手动配置 `CROSS_COMPILE`。
+
+---
 
 ## 快速开始
 
-所有命令都在项目根目录执行：
-
-```bash
-cd /home/yxl/my_proj/syno
-./build.sh --help
-```
-
 ### 方式一：先选中默认板卡（推荐）
 
-只需选中一次（保存在 `build/.board`），之后所有命令都无需重复传 `SOC=` 或 `-b`：
+选中一次即可（记录在 `build/.board`），后续命令无需反复传 `-b`：
 
 ```bash
 ./build.sh select rk3566
@@ -56,7 +76,7 @@ cd /home/yxl/my_proj/syno
 ./build.sh all
 ```
 
-也可以按步骤单独执行：
+也可以分阶段执行：
 
 ```bash
 ./build.sh kernel
@@ -71,17 +91,19 @@ cd /home/yxl/my_proj/syno
 ./build.sh -b rk3399 --pat-version 7.4.1 all
 ./build.sh -b rk3568 kernel
 
-# 仍然完全兼容旧的环境变量写法：
+# 兼容旧的环境变量写法：
 SOC=rk3566 JOBS="$(nproc)" ./build.sh kernel
 SOC=rk3566 DSM_PAT_VERSION=7.4.1 ./build.sh pat
 SOC=rk3566 ./build.sh updateimg
 ```
 
-构建前可以先预览生效的配置与执行步骤：
+构建前可先预览生效的配置与执行步骤：
 
 ```bash
 ./build.sh -b rk3566 --dry-run all
 ```
+
+---
 
 ## 构建命令与选项
 
@@ -93,11 +115,11 @@ SOC=rk3566 ./build.sh updateimg
 
 | 选项 | 说明 |
 | --- | --- |
-| `-b, --board <name>` | 指定板卡名或别名（`rk3399`、`rk3566`、`rk3568` 等） |
+| `-b, --board <name>` | 指定板卡名或别名（`rk3566`、`rk3568`、`rk3399` 等） |
 | `-j, --jobs <N>` | 内核并行编译任务数，默认 `nproc` |
 | `--pat-version <ver>` | 指定 PAT 版本（`7.4.1` 默认、`7.4`、`7.3.2`） |
 | `--repack-initrd` | 打包 `image` 前从 `pat-rd-patched` 重打包 `uInitrd` |
-| `--dry-run` | 仅打印生效的板卡配置和计划步骤，不实际构建 |
+| `--dry-run` | 仅打印生效的板卡配置与计划步骤，不实际构建 |
 
 构建目标：
 
@@ -107,19 +129,20 @@ SOC=rk3566 ./build.sh updateimg
 | `select <name>` | 设置默认板卡并保存到 `build/.board` |
 | `status` | 查看当前板卡配置及各阶段产物是否就绪 |
 | `uboot` | 编译当前板卡 U-Boot 并暂存到 `build/<board>/uboot/`；vendor 模式默认受保护 |
-| `kernel` | 应用 defconfig，编译 `Image`、`Image.gz`、DTB 和全部模块 |
+| `kernel` | 应用 defconfig，编译 `Image`、`Image.gz`、DTB 和全部内核模块 |
 | `pat` | 下载/复用 DS423 PAT，解包修补 initrd，生成 `rd.bin` 和 `uInitrd` |
 | `image` / `updateimg` | 校验板卡一致性与分区容量，生成 `boot.img`、`update.img` 及 raw 镜像 |
 | `all` | 依次执行 `[uboot ->] kernel -> pat -> image`（RK3566 vendor 板自动跳过 `uboot`） |
 | `clean` | 清理当前板卡的 `build/<board>/` 中间目录（保留 `build/downloads/` PAT 缓存） |
 | `clean-all` | 同时清理当前板卡的 `build/<board>/` 和 `output/<board>/` |
 
-## 目录与产物布局
+---
 
-各板卡产物完全隔离，切换板卡不会互相覆盖或串包：
+## 目录与产物布局
 
 ```text
 boards/                        板卡声明式配置文件 (*.conf)
+linux-5.10.x/                  DSM Rockchip 内核子模块 (rk-dsm-port-7.4-90080)
 scripts/
   lib/board.sh                 板卡解析、路径布局与工具链探测
   build-main.sh                顶层 CLI 调度
@@ -130,11 +153,17 @@ scripts/
   pack-image.sh                boot.img / update.img / raw.img 打包与校验
   pack-raw-disk-img.sh         raw eMMC 镜像生成（带分区越界校验）
   pack-updateimg.sh            兼容旧用法的包装脚本
-patches/                       initrd 补丁和 overlay
+patches/
+  overlay/                     系统级覆盖文件（含 61-rk-mpp-hwcodec.rules）
+tools/
+  rk_ffmpeg_wrapper/           DSM FFmpeg 零拷贝 MPP 硬件转码包装器源码
+  linux_pack/                  Rockchip update.img 打包工具
+  rkbin/                       Rockchip vendor loader / bootloader 二进制
+  SynoXtract/                  官方 PAT 解包工具子模块
 
 build/
   .board                       select 保存的默认板卡
-  downloads/                   跨板卡共享的 PAT 缓存（自动兼容复用旧 build/DSM_*.pat）
+  downloads/                   跨板卡共享的 PAT 缓存
   <board>/
     kernel/                    该板卡独立内核输出目录
     uboot/                     该板卡独立 U-Boot 暂存目录
@@ -156,13 +185,15 @@ output/
     <board>-dsm-raw_YYYYMMDD.img.gz
 ```
 
-## 修补 PAT 和 initrd
+---
+
+## 修补 PAT 与 initrd
 
 默认使用 DS423 DSM 7.4.1-90080：
 
 | `DSM_PAT_VERSION` | PAT |
 | --- | --- |
-| `7.4.1` 或 `90080` | DSM 7.4.1-90080，默认 |
+| `7.4.1` 或 `90080` | DSM 7.4.1-90080（默认） |
 | `7.4` 或 `90075` | DSM 7.4-90075 |
 | `7.3`、`7.3.2` 或 `86009` | DSM 7.3.2-86009 |
 
@@ -178,19 +209,55 @@ PAT_FILE=/path/to/DSM_DS423_90080.pat ./build.sh -b rk3566 pat
 BOARD=rk3566 scripts/patch-initrd-file.sh /path/to/rd.bin /path/to/rd.bin.patched
 ```
 
-## 烧录 RK3566 Raw 镜像
+---
 
-RK3566 WXY/OECT 自动使用 `tools/rkbin/rk3566/wxy-oect/` 中的 vendor bootloader，
-`all` 流程会自动跳过 U-Boot 编译；手动运行 `./build.sh -b rk3566 uboot` 会被拦截保护
-（仅在确认需要覆盖且可 MaskROM 恢复时，通过 `FORCE_UBOOT=1` 强制编译）。
+## 烧录与远程升级建议
 
-烧写 raw 镜像会覆盖目标 eMMC，请先确认设备：
+### 烧录 RK3566 Raw 镜像
+
+RK3566 WXY/OECT 自动使用 `tools/rkbin/rk3566/wxy-oect/` 中的 vendor bootloader，`all` 流程会自动跳过 U-Boot 编译；手动运行 `./build.sh -b rk3566 uboot` 默认受保护（仅在确认需要覆盖且可 MaskROM 恢复时，通过 `FORCE_UBOOT=1` 强制编译）。
+
+烧写 raw 镜像会覆盖目标 eMMC，请先确认设备已进入 MaskROM / Loader 模式：
 
 ```bash
 sudo rkdeveloptool db tools/rkbin/rk3566/wxy-oect/MiniLoaderAll.bin
 sudo rkdeveloptool wl 0x0 output/rk3566-wxy-oect/raw.img
 sudo rkdeveloptool rd
 ```
+
+### 双系统 / 远程更新内核防变砖实践
+
+如果设备使用 `extlinux.conf` 引导（例如 eMMC 上共存 DSM 与 OpenWrt / ImmortalWrt 救援系统），远程替换内核时建议：
+
+1. 先将原可正常启动的 `Image`、`*.dtb`、`uInitrd` 与 `extlinux.conf` 备份到数据分区；
+2. 试跑新内核时临时将 `extlinux.conf` 的 `DEFAULT` 指向救援系统（如 `ImmortalWrt`），并在 DSM 启动项 `APPEND` 追加 `panic=5`；
+3. 重启后通过串口仅单次选择 DSM 菜单项试跑：若新内核触发 panic，5 秒后自动复位并默认进入救援系统，无需人工断电；验收稳定后再将 `DEFAULT` 切回 DSM（保留 `panic=10`）。
+
+---
+
+## Rockchip 硬件编解码与 NPU 生态
+
+### 1. MPP / DRM / DMA-Heap 权限规则
+
+将 [patches/overlay/usr/lib/udev/rules.d/61-rk-mpp-hwcodec.rules](patches/overlay/usr/lib/udev/rules.d/61-rk-mpp-hwcodec.rules) 部署到 DSM 的 `/usr/lib/udev/rules.d/` 并重载 udev，即可让多媒体服务及普通用户直接访问 `/dev/mpp_service`、`/dev/dri/*`、`/dev/dma_heap/*` 与 `/dev/rga`。
+
+### 2. FFmpeg MPP 零拷贝硬件转码包装器
+
+[tools/rk_ffmpeg_wrapper](tools/rk_ffmpeg_wrapper/) 提供轻量级 C 包装器，用于搭配 `ffmpeg-rockchip`（支持 `hevc_rkmpp` / `h264_rkmpp`）替换 DSM `/usr/bin/ffmpeg`（原版备份为 `/usr/bin/ffmpeg.syno`）：
+
+```bash
+make -C tools/rk_ffmpeg_wrapper
+```
+
+当检测到兼容的 H.264 / HEVC 转码请求时自动启用零拷贝 MPP 硬件管线，其余场景透明回退至 `/usr/bin/ffmpeg.syno`。
+
+### 3. Surveillance Station RKNPU 动作检测
+
+基于 Rockchip MPP 硬解 + RKNPU YOLOv5s 推理的 Surveillance Station 原生配置动作检测引擎位于独立仓库：
+
+- 仓库与一键安装说明：<https://github.com/931122/rk_syno_npu_motion>
+
+---
 
 ## 常用环境变量覆盖
 
@@ -223,5 +290,4 @@ SYNO_SN=RKG3566DS42301 \
 
 ## 新增板卡
 
-在 `boards/` 下新增一个 `<board-id>.conf`（可参考现有配置文件），即可直接通过
-`./build.sh -b <board-id> all` 构建，无需修改任何核心脚本。
+在 `boards/` 下新增一个 `<board-id>.conf`（可参考现有配置文件），即可直接通过 `./build.sh -b <board-id> all` 构建，无需修改任何核心脚本。
