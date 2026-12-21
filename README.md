@@ -7,8 +7,8 @@
 - **DSM 7.4-90080 内核基线**：内核子模块 [`linux-5.10.x`](https://github.com/931122/rk_syno_kernel) 默认跟踪 `rk-dsm-port-7.4-90080` 分支（基于 Synology 官方 `7.4-90080` GPL Linux 5.10.55 源码，保留旧分支 `rk-dsm-port-7.3-86009` 供回退）。
 - **Rockchip 硬件完整适配（RK3566/RK3568 已实机验证）**：
   - ARM SCMI CPU 调频（默认 `schedutil`，最高 1.8 GHz）与温控；
-  - Rockchip **MPP 硬件视频编解码**（`rkvdec2` / `rkvenc`，支持 H.264 / HEVC 硬解硬编）与 **RKNPU**（IOMMU 模式）；
-  - 内核提供标准 4 个 DMA-BUF Heap 节点（`/dev/dma_heap/system`、`system-uncached`、`system-dma32`、`system-uncached-dma32`），并修复了 Linux 5.10 `heap-helpers` 在 IOMMU 下的 `orig_nents` 缓存同步问题，上游原版 `librockchip_mpp` 亦可零 `rkvdec2 cru reset` 开箱即用；
+  - Rockchip **MPP 硬件视频编解码**（`rkvdec2` / `rkvenc`，支持 H.264 / HEVC 硬解硬编）、**RGA 2D 加速**（官方 `multi_rga` `/dev/rga`，兼容 `librga 2.x` 与 Jellyfin `scale_rkrga`）与 **RKNPU**（IOMMU 模式）；
+  - 内核提供完整的 Rockchip 标准 DMA-BUF Heap 节点（`/dev/dma_heap/system{,-uncached,-dma32,-uncached-dma32}` 与 `/dev/dma_heap/cma{,-uncached,-dma32,-uncached-dma32}`，默认 CMA 128 MiB），并修复了 Linux 5.10 `heap-helpers` 在 IOMMU 下的 `orig_nents` 缓存同步问题，上游原版 `librockchip_mpp` / `librga` 均可零 `rkvdec2 cru reset` 开箱即用；
   - 支持 SATA 直连与非 Synology PMP 多盘位扩展识别。
 - **多板卡隔离构建**：板卡配置统一维护在 `boards/*.conf`，中间产物（`build/<board>/`）与输出镜像（`output/<board>/`）互不干扰，PAT 下载缓存共享于 `build/downloads/`。
 - **配套媒体与 AI 生态**：
