@@ -1,0 +1,6 @@
+# Grant DSM multimedia services and containers access to Rockchip MPP / DRM / DMA-Heap hardware video codecs
+KERNEL=="mpp_service", GROUP="videodriver", MODE="0666"
+SUBSYSTEM=="drm", KERNEL=="card*", GROUP="videodriver", MODE="0666"
+SUBSYSTEM=="drm", KERNEL=="renderD*", GROUP="videodriver", MODE="0666"
+SUBSYSTEM=="dma_heap", GROUP="videodriver", MODE="0666"
+KERNEL=="rga", GROUP="videodriver", MODE="0666"
