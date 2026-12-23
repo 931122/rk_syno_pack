@@ -1,5 +1,7 @@
 # Synology DSM Rockchip 构建工具 (`rk_syno_pack`)
 
+[![Telegram 交流群](https://img.shields.io/badge/Telegram-%E4%BA%A4%E6%B5%81%E7%BE%A4-26A5E4?logo=telegram&logoColor=white)](https://t.me/+VMPeOCvi7Q1hMTk1)
+
 本项目用于构建 Rockchip 平台（RK3566 / RK3568 / RK3399）的 Synology DSM（支持 **DS423** 多盘位与 **DS124** 单盘位 `rtd1619b` 机型）内核、修补官方 PAT/initrd，并生成可启动的 `boot.img`、`bootfiles.tar.gz`、Rockchip `update.img` 和 raw eMMC 镜像，内置 GitHub Actions 自动编译与 Release 自动发布工作流。
 
 ## 核心特性
@@ -317,3 +319,9 @@ SYNO_SN=RKG3566DS42301 \
 ## 新增板卡
 
 在 `boards/` 下新增一个 `<board-id>.conf`（可参考现有配置文件），即可直接通过 `./build.sh -b <board-id> all` 构建，无需修改任何核心脚本。
+
+---
+
+## 交流与反馈
+
+- Telegram 交流群：<https://t.me/+VMPeOCvi7Q1hMTk1>
