@@ -17,6 +17,35 @@ need_file()
 	[ -r "$1" ] || _exit "$1 is missing"
 }
 
+install_rk_runtime_overlay()
+{
+	root="$1"
+	overlay="$(dirname "$0")/overlay"
+
+	[ -d "$overlay" ] || return 0
+
+	if [ -f "$overlay/usr/lib/udev/rules.d/61-rk-mpp-hwcodec.rules" ]; then
+		mkdir -p "$root/usr/lib/udev/rules.d"
+		cp -f "$overlay/usr/lib/udev/rules.d/61-rk-mpp-hwcodec.rules" \
+			"$root/usr/lib/udev/rules.d/61-rk-mpp-hwcodec.rules"
+		chmod 0644 "$root/usr/lib/udev/rules.d/61-rk-mpp-hwcodec.rules"
+	fi
+
+	if [ -f "$overlay/usr/local/libexec/rk-npu-motion-ctl" ]; then
+		mkdir -p "$root/usr/local/libexec"
+		cp -f "$overlay/usr/local/libexec/rk-npu-motion-ctl" \
+			"$root/usr/local/libexec/rk-npu-motion-ctl"
+		chmod 0755 "$root/usr/local/libexec/rk-npu-motion-ctl"
+	fi
+
+	if [ -f "$overlay/etc/sudoers.d/rk-npu-motion" ]; then
+		mkdir -p "$root/etc/sudoers.d"
+		cp -f "$overlay/etc/sudoers.d/rk-npu-motion" \
+			"$root/etc/sudoers.d/rk-npu-motion"
+		chmod 0440 "$root/etc/sudoers.d/rk-npu-motion"
+	fi
+}
+
 install_overlay()
 {
 	root="$1"
@@ -31,6 +60,8 @@ install_overlay()
 	cp -a "$overlay"/. "$root"/
 	chmod 0755 "$root/usr/syno/bin/rk_bootanim" 2>/dev/null || true
 	chmod 0755 "$root/usr/syno/sbin/rk3399_bootanim.sh" 2>/dev/null || true
+	chmod 0755 "$root/usr/local/libexec/rk-npu-motion-ctl" 2>/dev/null || true
+	chmod 0440 "$root/etc/sudoers.d/rk-npu-motion" 2>/dev/null || true
 }
 
 install_bootanim_hook()
@@ -129,9 +160,35 @@ sync_synoinfo_disk_count()
 	done
 }
 
+sync_rk_runtime_files()
+{
+	if [ -f /usr/lib/udev/rules.d/61-rk-mpp-hwcodec.rules ] && [ -d "$RootMnt/usr/lib/udev/rules.d" ]; then
+		/bin/cp -f /usr/lib/udev/rules.d/61-rk-mpp-hwcodec.rules \
+			"$RootMnt/usr/lib/udev/rules.d/61-rk-mpp-hwcodec.rules"
+		/bin/chmod 0644 "$RootMnt/usr/lib/udev/rules.d/61-rk-mpp-hwcodec.rules" 2>/dev/null || true
+	fi
+
+	if [ -f /usr/local/libexec/rk-npu-motion-ctl ]; then
+		/bin/mkdir -p "$RootMnt/usr/local/libexec"
+		/bin/cp -f /usr/local/libexec/rk-npu-motion-ctl \
+			"$RootMnt/usr/local/libexec/rk-npu-motion-ctl"
+		/bin/chown 0:0 "$RootMnt/usr/local/libexec/rk-npu-motion-ctl" 2>/dev/null || true
+		/bin/chmod 0755 "$RootMnt/usr/local/libexec/rk-npu-motion-ctl" 2>/dev/null || true
+	fi
+
+	if [ -f /etc/sudoers.d/rk-npu-motion ]; then
+		/bin/mkdir -p "$RootMnt/etc/sudoers.d"
+		/bin/cp -f /etc/sudoers.d/rk-npu-motion \
+			"$RootMnt/etc/sudoers.d/rk-npu-motion"
+		/bin/chown 0:0 "$RootMnt/etc/sudoers.d/rk-npu-motion" 2>/dev/null || true
+		/bin/chmod 0440 "$RootMnt/etc/sudoers.d/rk-npu-motion" 2>/dev/null || true
+	fi
+}
+
 copy_model_dtb etc.defaults
 copy_model_dtb etc
 sync_synoinfo_disk_count
+sync_rk_runtime_files
 EOF
 	chmod 0755 "$script"
 
@@ -196,7 +253,8 @@ main()
 		install_overlay "$root"
 		install_bootanim_hook "$root"
 	else
-		log "skipping overlay and boot animation for $soc"
+		log "installing Rockchip runtime udev/SPK privilege overlay for $soc"
+		install_rk_runtime_overlay "$root"
 	fi
 	install_model_sync_hook "$root"
 	fix_webman_reboot "$root"

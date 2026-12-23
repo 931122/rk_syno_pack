@@ -1,0 +1,139 @@
+#!/bin/sh
+# Fixed-argument privileged wrapper for RKNPUMotion SPK.
+# Installed to /usr/local/libexec/rk-npu-motion-ctl (root:root 0755).
+# Launches ss_mpp_motiond dropped to the 'SurveillanceStation' user (non-root)
+# so it can read system.db and write event_center.db / RecLog cleanly.
+
+set -eu
+
+PKG_NAME="RKNPUMotion"
+PKG_TARGET="/var/packages/${PKG_NAME}/target"
+PKG_VAR="/var/packages/${PKG_NAME}/var"
+BIN="${PKG_TARGET}/bin/ss_mpp_motiond"
+CFG="${PKG_VAR}/config.conf"
+DEFAULT_CFG="${PKG_TARGET}/etc/config.conf.default"
+LOG_DIR="/var/log/surveillance"
+LOG_FILE="${LOG_DIR}/ss_mpp_motiond.log"
+PID_FILE="${LOG_DIR}/ss_mpp_motiond.pid"
+STATUS_FILE="${LOG_DIR}/ss_mpp_motiond.status.json"
+LEGACY_PID_FILE="/run/ss_mpp_motiond.pid"
+LEGACY_DROPIN="/etc/systemd/system/pkgctl-SurveillanceStation.service.d/ss-mpp-motiond.conf"
+RUN_USER="SurveillanceStation"
+
+is_pid_running() {
+	pf="$1"
+	[ -f "$pf" ] || return 1
+	pid="$(cat "$pf" 2>/dev/null || true)"
+	case "$pid" in
+	''|*[!0-9]*) return 1 ;;
+	esac
+	[ "$pid" -gt 1 ] || return 1
+	kill -0 "$pid" 2>/dev/null || return 1
+	tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "ss_mpp_motiond"
+}
+
+stop_pidfile() {
+	pf="$1"
+	if is_pid_running "$pf"; then
+		pid="$(cat "$pf")"
+		kill -TERM "$pid" 2>/dev/null || true
+		i=0
+		while [ "$i" -lt 25 ] && kill -0 "$pid" 2>/dev/null; do
+			sleep 0.2
+			i=$((i + 1))
+		done
+		if kill -0 "$pid" 2>/dev/null; then
+			kill -KILL "$pid" 2>/dev/null || true
+		fi
+	fi
+	rm -f "$pf"
+}
+
+ensure_runtime_dirs() {
+	if [ -d "$PKG_VAR" ]; then
+		if [ ! -f "$CFG" ] && [ -f "$DEFAULT_CFG" ]; then
+			cp "$DEFAULT_CFG" "$CFG"
+		fi
+		# Allow RKNPUMotion + DSM synoscgi (system) to edit config.conf
+		if getent group system >/dev/null 2>&1; then
+			chown "${PKG_NAME}:system" "$PKG_VAR" 2>/dev/null || true
+			chmod 2775 "$PKG_VAR" 2>/dev/null || true
+			[ -f "$CFG" ] && chown "${PKG_NAME}:system" "$CFG" 2>/dev/null || true
+			[ -f "$CFG" ] && chmod 0664 "$CFG" 2>/dev/null || true
+		else
+			chmod 0777 "$PKG_VAR" 2>/dev/null || true
+			[ -f "$CFG" ] && chmod 0666 "$CFG" 2>/dev/null || true
+		fi
+	fi
+
+	mkdir -p "$LOG_DIR"
+	if id "$RUN_USER" >/dev/null 2>&1; then
+		chown "${RUN_USER}:${RUN_USER}" "$LOG_DIR" 2>/dev/null || true
+		chmod 0755 "$LOG_DIR" 2>/dev/null || true
+		for f in "$LOG_FILE" "${LOG_FILE}.old" "$PID_FILE" "$STATUS_FILE" /var/tmp/ss_mpp_motiond.cam*.pending /var/tmp/ss_mpp_motiond.cam*.stat; do
+			[ -e "$f" ] && chown "${RUN_USER}:${RUN_USER}" "$f" 2>/dev/null || true
+		done
+	fi
+}
+
+cleanup_legacy_install() {
+	if is_pid_running "$LEGACY_PID_FILE"; then
+		stop_pidfile "$LEGACY_PID_FILE"
+	fi
+	if [ -f "$LEGACY_DROPIN" ]; then
+		rm -f "$LEGACY_DROPIN"
+		rmdir /etc/systemd/system/pkgctl-SurveillanceStation.service.d 2>/dev/null || true
+		systemctl daemon-reload 2>/dev/null || true
+	fi
+}
+
+cmd="${1:-}"
+[ "$#" -eq 1 ] || { echo "usage: $0 {start|stop|reload|status|check}" >&2; exit 2; }
+
+case "$cmd" in
+check)
+	echo "OK"
+	exit 0
+	;;
+status)
+	if is_pid_running "$PID_FILE"; then
+		exit 0
+	fi
+	exit 3
+	;;
+start)
+	[ -x "$BIN" ] || { echo "binary not found: $BIN" >&2; exit 1; }
+	cleanup_legacy_install
+	ensure_runtime_dirs
+	if is_pid_running "$PID_FILE"; then
+		exit 0
+	fi
+	rm -f "$PID_FILE"
+	if id "$RUN_USER" >/dev/null 2>&1; then
+		su -s /bin/sh "$RUN_USER" -c \
+			"exec '$BIN' --auto --daemon --config '$CFG' --status-file '$STATUS_FILE' --pidfile '$PID_FILE' --log-file '$LOG_FILE'"
+	else
+		"$BIN" --auto --daemon --config "$CFG" --status-file "$STATUS_FILE" --pidfile "$PID_FILE" --log-file "$LOG_FILE"
+	fi
+	exit 0
+	;;
+stop)
+	stop_pidfile "$PID_FILE"
+	stop_pidfile "$LEGACY_PID_FILE"
+	rm -f "$STATUS_FILE"
+	exit 0
+	;;
+reload)
+	ensure_runtime_dirs
+	if is_pid_running "$PID_FILE"; then
+		pid="$(cat "$PID_FILE")"
+		kill -HUP "$pid" 2>/dev/null || exit 1
+		exit 0
+	fi
+	exit 3
+	;;
+*)
+	echo "unsupported command: $cmd" >&2
+	exit 2
+	;;
+esac
