@@ -231,11 +231,13 @@ patch_model_dtb_rk3566_sata_slots() {
       fdtput -t s "${model_dtb}" "${slot_node}" protocol_type sata
       fdtput -t x "${model_dtb}" "${ahci_node}" ata_port "${port_hex}"
       fdtput -t x "${model_dtb}" "${rtk_ahci_node}" ata_port "${port_hex}"
-      fdtput -d "${model_dtb}" "${ahci_node}" pcie_root 2>/dev/null || true
+      # Keep empty pcie_root property so userspace libsynosata matches platform
+      # direct AHCI without spamming "Fail to get fdt property of pcie_root".
+      fdtput -t s "${model_dtb}" "${ahci_node}" pcie_root ""
 
-      if fdtget -t s "${model_dtb}" "${ahci_node}" pcie_root >/dev/null 2>&1; then
-        die "failed to remove ${ahci_node}/pcie_root from ${model_dtb}"
-      fi
+      actual="$(fdtget -t s "${model_dtb}" "${ahci_node}" pcie_root 2>/dev/null || echo "__MISSING__")"
+      [ "${actual}" = "" ] || \
+        die "failed to set empty ${ahci_node}/pcie_root in ${model_dtb}: got '${actual}'"
       actual="$(fdtget -t x "${model_dtb}" "${ahci_node}" ata_port)"
       [ "${actual}" = "${port_hex}" ] || \
         die "failed to patch ${ahci_node}/ata_port in ${model_dtb}: expected ${port_hex}, got ${actual}"
