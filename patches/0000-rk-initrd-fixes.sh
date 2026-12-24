@@ -51,6 +51,20 @@ install_rk_runtime_overlay()
 			"$root/etc/udev/rules.d/50-mmc.rules"
 		chmod 0644 "$root/etc/udev/rules.d/50-mmc.rules"
 	fi
+
+	if [ -f "$overlay/usr/local/bin/xz-mt" ]; then
+		mkdir -p "$root/usr/local/bin"
+		cp -f "$overlay/usr/local/bin/xz-mt" \
+			"$root/usr/local/bin/xz-mt"
+		chmod 0755 "$root/usr/local/bin/xz-mt"
+	fi
+
+	if [ -f "$overlay/usr/local/libexec/xz-mt-wrapper" ]; then
+		mkdir -p "$root/usr/local/libexec"
+		cp -f "$overlay/usr/local/libexec/xz-mt-wrapper" \
+			"$root/usr/local/libexec/xz-mt-wrapper"
+		chmod 0755 "$root/usr/local/libexec/xz-mt-wrapper"
+	fi
 }
 
 install_overlay()
@@ -68,6 +82,8 @@ install_overlay()
 	chmod 0755 "$root/usr/syno/bin/rk_bootanim" 2>/dev/null || true
 	chmod 0755 "$root/usr/syno/sbin/rk3399_bootanim.sh" 2>/dev/null || true
 	chmod 0755 "$root/usr/local/libexec/rk-npu-motion-ctl" 2>/dev/null || true
+	chmod 0755 "$root/usr/local/bin/xz-mt" 2>/dev/null || true
+	chmod 0755 "$root/usr/local/libexec/xz-mt-wrapper" 2>/dev/null || true
 	chmod 0440 "$root/etc/sudoers.d/rk-npu-motion" 2>/dev/null || true
 }
 
@@ -202,6 +218,28 @@ sync_rk_runtime_files()
 			"$RootMnt/etc/udev/rules.d/50-mmc.rules"
 		/bin/chown 0:0 "$RootMnt/etc/udev/rules.d/50-mmc.rules" 2>/dev/null || true
 		/bin/chmod 0644 "$RootMnt/etc/udev/rules.d/50-mmc.rules" 2>/dev/null || true
+	fi
+
+	# Install multi-threaded XZ Utils (5.8.1) + decompression wrapper into DSM root
+	# while preserving stock /usr/bin/xz as /usr/bin/xz.orig for rollback.
+	if [ -f /usr/local/bin/xz-mt ] && [ -f /usr/local/libexec/xz-mt-wrapper ]; then
+		/bin/mkdir -p "$RootMnt/usr/local/bin" "$RootMnt/usr/local/libexec"
+		/bin/cp -f /usr/local/bin/xz-mt "$RootMnt/usr/local/bin/xz-mt"
+		/bin/chown 0:0 "$RootMnt/usr/local/bin/xz-mt" 2>/dev/null || true
+		/bin/chmod 0755 "$RootMnt/usr/local/bin/xz-mt" 2>/dev/null || true
+		/bin/cp -f /usr/local/libexec/xz-mt-wrapper "$RootMnt/usr/local/libexec/xz-mt-wrapper"
+		/bin/chown 0:0 "$RootMnt/usr/local/libexec/xz-mt-wrapper" 2>/dev/null || true
+		/bin/chmod 0755 "$RootMnt/usr/local/libexec/xz-mt-wrapper" 2>/dev/null || true
+		if [ -d "$RootMnt/usr/bin" ]; then
+			if [ -f "$RootMnt/usr/bin/xz" ] && ! /bin/grep -Fq '/usr/local/bin/xz-mt' "$RootMnt/usr/bin/xz" 2>/dev/null; then
+				/bin/cp -f "$RootMnt/usr/bin/xz" "$RootMnt/usr/bin/xz.orig"
+				/bin/chown 0:0 "$RootMnt/usr/bin/xz.orig" 2>/dev/null || true
+				/bin/chmod 0755 "$RootMnt/usr/bin/xz.orig" 2>/dev/null || true
+			fi
+			/bin/cp -f /usr/local/libexec/xz-mt-wrapper "$RootMnt/usr/bin/xz"
+			/bin/chown 0:0 "$RootMnt/usr/bin/xz" 2>/dev/null || true
+			/bin/chmod 0755 "$RootMnt/usr/bin/xz" 2>/dev/null || true
+		fi
 	fi
 }
 
