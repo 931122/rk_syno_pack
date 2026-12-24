@@ -241,6 +241,104 @@ sync_rk_runtime_files()
 			/bin/chmod 0755 "$RootMnt/usr/bin/xz" 2>/dev/null || true
 		fi
 	fi
+	# Sync optional Rockchip extra kernel modules (nftables/TPROXY/WireGuard)
+	# and rebuild DSM kmod depmod indexes without overwriting stock .ko files.
+	sync_rk_extra_modules
+}
+
+sync_rk_extra_modules()
+{
+	src_dir="/usr/lib/rk-extra-modules"
+	dst_dir="$RootMnt/usr/lib/modules"
+	stamp_src="$src_dir/stamp"
+	stamp_dst="$dst_dir/.rk-extra-modules.stamp"
+	list_dst="$dst_dir/.rk-extra-modules.list"
+
+	[ -d "$src_dir" ] || return 0
+	[ -d "$dst_dir" ] || return 0
+
+	want_stamp=""
+	cur_stamp=""
+	[ -f "$stamp_src" ] && want_stamp="$(/bin/cat "$stamp_src" 2>/dev/null)"
+	[ -f "$stamp_dst" ] && cur_stamp="$(/bin/cat "$stamp_dst" 2>/dev/null)"
+
+	if [ -n "$want_stamp" ] && [ "$want_stamp" = "$cur_stamp" ] && \
+	   [ -s "$dst_dir/modules.dep.bin" ] && [ -s "$dst_dir/modules.builtin.bin" ] && \
+	   { [ ! -f "$src_dir/modules.tar.gz" ] || [ -f "$dst_dir/nf_tables.ko" ]; }; then
+		return 0
+	fi
+
+	if [ -f "$src_dir/modules.tar.gz" ]; then
+		stage="/tmp/rk_ext_mods.$$"
+		/bin/rm -rf "$stage"
+		/bin/mkdir -p "$stage"
+		/bin/gunzip -c "$src_dir/modules.tar.gz" | /bin/tar -xf - -C "$stage" 2>/dev/null || true
+
+		new_list="$dst_dir/.rk-extra-modules.list.new"
+		: > "$new_list"
+		for f in "$stage"/*.ko; do
+			[ -f "$f" ] || continue
+			name="${f##*/}"
+			if [ ! -f "$dst_dir/$name" ] || \
+			   { [ -f "$list_dst" ] && /bin/grep -Fqx "$name" "$list_dst" 2>/dev/null; }; then
+				/bin/cp -f "$f" "$dst_dir/$name" 2>/dev/null || true
+				/bin/chown 0:0 "$dst_dir/$name" 2>/dev/null || true
+				/bin/chmod 0644 "$dst_dir/$name" 2>/dev/null || true
+				echo "$name" >> "$new_list"
+			fi
+		done
+		/bin/mv -f "$new_list" "$list_dst" 2>/dev/null || true
+		/bin/rm -rf "$stage"
+	fi
+
+	if [ -f "$src_dir/modules.builtin" ]; then
+		/bin/cp -f "$src_dir/modules.builtin" "$dst_dir/modules.builtin" 2>/dev/null || true
+		/bin/chown 0:0 "$dst_dir/modules.builtin" 2>/dev/null || true
+		/bin/chmod 0644 "$dst_dir/modules.builtin" 2>/dev/null || true
+	fi
+
+	if [ -x "$RootMnt/usr/bin/kmod" ] && [ -x /usr/sbin/chroot ]; then
+		kver="$(/bin/uname -r 2>/dev/null)"
+		[ -n "$kver" ] || kver="5.10.55+"
+		/usr/sbin/chroot "$RootMnt" /bin/sh -c '
+			kver="$1"
+			work="/usr/lib/modules/.rk_depmod"
+			mdir="$work/lib/modules/$kver"
+			rm -rf "$work"
+			mkdir -p "$mdir" || exit 1
+			[ -f /usr/lib/modules/modules.builtin ] && cp -f /usr/lib/modules/modules.builtin "$mdir/modules.builtin"
+			for f in /usr/lib/modules/*.ko; do
+				[ -f "$f" ] && printf "%s\n" "${f##*/}"
+			done | awk -v bi="$mdir/modules.builtin" "
+				BEGIN {
+					while ((getline line < bi) > 0) {
+						n = split(line, a, \"/\");
+						name = a[n];
+						gsub(/-/, \"_\", name);
+						skip[name] = 1;
+					}
+					close(bi);
+				}
+				{
+					key = \$0;
+					gsub(/-/, \"_\", key);
+					if (!(key in skip)) print \$0;
+				}
+			" | while IFS= read -r ko; do
+				ln -sf "/usr/lib/modules/$ko" "$mdir/$ko"
+			done
+			ln -sf /usr/bin/kmod "$work/depmod"
+			"$work/depmod" -b "$work" "$kver" >/dev/null 2>&1 || true
+			if [ -s "$mdir/modules.dep.bin" ] && [ -s "$mdir/modules.builtin.bin" ]; then
+				cp -f "$mdir"/modules.* /usr/lib/modules/ 2>/dev/null || true
+			fi
+			rm -rf "$work"
+		' -- "$kver" 2>/dev/null || true
+	fi
+
+	if [ -n "$want_stamp" ] && [ -s "$dst_dir/modules.dep.bin" ] && [ -s "$dst_dir/modules.builtin.bin" ]; then
+		printf '%s\n' "$want_stamp" > "$stamp_dst" 2>/dev/null || true
+	fi
 }
 
 copy_model_dtb etc.defaults

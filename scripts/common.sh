@@ -387,6 +387,84 @@ DSM_PAT_VERSION=${DSM_PAT_VERSION_DEFAULT}
 EOF
 }
 
+stage_rk_extra_modules() {
+  local install_extra="${INSTALL_RK_EXTRA_MODULES:-1}"
+  local out_dir="${PATCHED_RD_DIR}/usr/lib/rk-extra-modules"
+  local tmp_dir="${WORK_DIR}/rk-extra-modules-stage"
+  local strip_bin=""
+  local count=0
+  local rel src base
+
+  [ "${install_extra}" = "1" ] || {
+    msg "skipping Rockchip extra kernel modules staging"
+    return 0
+  }
+
+  if [ ! -f "${KERNEL_BUILD}/modules.builtin" ] && [ ! -f "${KERNEL_BUILD}/modules.order" ]; then
+    msg "kernel modules metadata not found in ${KERNEL_BUILD}, skipping extra modules"
+    return 0
+  fi
+
+  if [ -n "${CROSS_COMPILE:-}" ] && command -v "${CROSS_COMPILE}strip" >/dev/null 2>&1; then
+    strip_bin="${CROSS_COMPILE}strip"
+  elif command -v aarch64-linux-gnu-strip >/dev/null 2>&1; then
+    strip_bin="aarch64-linux-gnu-strip"
+  fi
+
+  rm -rf "${tmp_dir}" "${out_dir}"
+  mkdir -p "${tmp_dir}" "${out_dir}"
+
+  if [ -f "${KERNEL_BUILD}/modules.order" ]; then
+    while IFS= read -r rel; do
+      [ -n "${rel}" ] || continue
+      base="$(basename "${rel}")"
+      case "${base}" in
+        wireguard.ko|\
+        nf_tables.ko|nft_*.ko|nf_flow_table*.ko|nf_tproxy_*.ko|nf_socket_*.ko|\
+        nf_reject_*.ko|nf_conncount.ko|nf_synproxy_core.ko|nf_dup_netdev.ko|\
+        nf_log_*.ko|nfnetlink_log.ko|\
+        xt_TPROXY.ko|xt_socket.ko|xt_comment.ko|xt_connmark.ko|xt_connbytes.ko|\
+        xt_connlimit.ko|xt_dscp.ko|xt_DSCP.ko|xt_hashlimit.ko|xt_length.ko|\
+        xt_owner.ko|xt_pkttype.ko|xt_statistic.ko|xt_tcpmss.ko|xt_time.ko|\
+        xt_CHECKSUM.ko|xt_NFLOG.ko|\
+        ipt_REJECT.ko|iptable_raw.ko|ip6table_nat.ko|ip6table_raw.ko|ip6t_REJECT.ko|\
+        ip_set_*.ko)
+          src="${KERNEL_BUILD}/${rel}"
+          if [ -f "${src}" ]; then
+            cp -f "${src}" "${tmp_dir}/${base}"
+            if [ -n "${strip_bin}" ]; then
+              "${strip_bin}" --strip-unneeded "${tmp_dir}/${base}" 2>/dev/null || true
+            fi
+            chmod 0644 "${tmp_dir}/${base}"
+            count=$((count + 1))
+          fi
+          ;;
+      esac
+    done < "${KERNEL_BUILD}/modules.order"
+  fi
+
+  if [ -f "${KERNEL_BUILD}/modules.builtin" ]; then
+    install -m 0644 "${KERNEL_BUILD}/modules.builtin" "${out_dir}/modules.builtin"
+  fi
+
+  if [ "${count}" -gt 0 ]; then
+    tar -C "${tmp_dir}" --owner=0 --group=0 -czf "${out_dir}/modules.tar.gz" .
+    msg "staged ${count} extra kernel modules into initrd ($(du -h "${out_dir}/modules.tar.gz" | awk '{print $1}'))"
+  else
+    msg "no extra Netfilter/WireGuard .ko modules matched in ${KERNEL_BUILD}"
+  fi
+
+  if [ -f "${out_dir}/modules.tar.gz" ] || [ -f "${out_dir}/modules.builtin" ]; then
+    {
+      [ -f "${out_dir}/modules.tar.gz" ] && sha256sum "${out_dir}/modules.tar.gz" | awk '{print $1}'
+      [ -f "${out_dir}/modules.builtin" ] && sha256sum "${out_dir}/modules.builtin" | awk '{print $1}'
+    } | sha256sum | awk '{print $1}' > "${out_dir}/stamp"
+    chmod 0644 "${out_dir}/stamp"
+  fi
+
+  rm -rf "${tmp_dir}"
+}
+
 patch_initrd_root() {
   local src_dir="${1:-${PAT_RD_DIR}}"
   local dst_dir="${2:-${PATCHED_RD_DIR}}"
@@ -414,6 +492,7 @@ patch_initrd_root() {
   else
     msg "skipping syno_hddmon.ko replacement"
   fi
+  stage_rk_extra_modules
   msg "keeping factory synobios.ko"
 }
 
