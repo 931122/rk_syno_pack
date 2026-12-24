@@ -44,6 +44,13 @@ install_rk_runtime_overlay()
 			"$root/etc/sudoers.d/rk-npu-motion"
 		chmod 0440 "$root/etc/sudoers.d/rk-npu-motion"
 	fi
+
+	if [ -f "$overlay/etc/udev/rules.d/50-mmc.rules" ]; then
+		mkdir -p "$root/etc/udev/rules.d"
+		cp -f "$overlay/etc/udev/rules.d/50-mmc.rules" \
+			"$root/etc/udev/rules.d/50-mmc.rules"
+		chmod 0644 "$root/etc/udev/rules.d/50-mmc.rules"
+	fi
 }
 
 install_overlay()
@@ -157,6 +164,11 @@ sync_synoinfo_disk_count()
 		   /bin/grep -q '^supportraid="yes"' "$RootMnt/$dir/synoinfo.conf" 2>/dev/null; then
 			set_synoinfo_kv "$RootMnt/$dir/synoinfo.conf" max_sys_raid_disks "$max_disks"
 		fi
+		# Rockchip boards do not expose Synology's /dev/i2c-3 LED dimmer;
+		# disabling brightness adjustment stops scemd's 6-second error spam.
+		if /bin/grep -q '^support_led_brightness_adjustment="yes"' "$RootMnt/$dir/synoinfo.conf" 2>/dev/null; then
+			set_synoinfo_kv "$RootMnt/$dir/synoinfo.conf" support_led_brightness_adjustment "no"
+		fi
 	done
 }
 
@@ -182,6 +194,14 @@ sync_rk_runtime_files()
 			"$RootMnt/etc/sudoers.d/rk-npu-motion"
 		/bin/chown 0:0 "$RootMnt/etc/sudoers.d/rk-npu-motion" 2>/dev/null || true
 		/bin/chmod 0440 "$RootMnt/etc/sudoers.d/rk-npu-motion" 2>/dev/null || true
+	fi
+
+	if [ -f /etc/udev/rules.d/50-mmc.rules ]; then
+		/bin/mkdir -p "$RootMnt/etc/udev/rules.d"
+		/bin/cp -f /etc/udev/rules.d/50-mmc.rules \
+			"$RootMnt/etc/udev/rules.d/50-mmc.rules"
+		/bin/chown 0:0 "$RootMnt/etc/udev/rules.d/50-mmc.rules" 2>/dev/null || true
+		/bin/chmod 0644 "$RootMnt/etc/udev/rules.d/50-mmc.rules" 2>/dev/null || true
 	fi
 }
 

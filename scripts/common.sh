@@ -229,6 +229,11 @@ patch_model_dtb_rk3566_sata_slots() {
       fdtput -cp "${model_dtb}" "${ahci_node}"
       fdtput -cp "${model_dtb}" "${rtk_ahci_node}"
       fdtput -t s "${model_dtb}" "${slot_node}" protocol_type sata
+      # Ensure expanded slots (e.g. 5..6 on DS423) carry led_type so scemd does
+      # not warn "Fail to get fdt property of led_type" on boot.
+      if ! fdtget "${model_dtb}" "${slot_node}" led_type >/dev/null 2>&1; then
+        fdtput -t s "${model_dtb}" "${slot_node}" led_type trig_disk_syno
+      fi
       fdtput -t x "${model_dtb}" "${ahci_node}" ata_port "${port_hex}"
       fdtput -t x "${model_dtb}" "${rtk_ahci_node}" ata_port "${port_hex}"
       # Keep empty pcie_root property so userspace libsynosata matches platform

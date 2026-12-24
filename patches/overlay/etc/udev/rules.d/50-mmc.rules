@@ -1,0 +1,14 @@
+# Override /lib/udev/rules.d/50-mmc.rules to skip onboard eMMC (type==MMC)
+# so DSM will not expose boot/rescue partitions as /volumeUSB1/usbshare1-*
+SUBSYSTEM!="block|scsi", GOTO="mmc_end"
+ENV{DEVTYPE}=="partition", GOTO="mmc_end"
+ACTION!="add|change|remove", GOTO="mmc_end"
+KERNEL!="mmcblk[0-9]", GOTO="mmc_end"
+
+# Skip non-removable internal eMMC while keeping removable SD cards working
+ATTRS{type}=="MMC", GOTO="mmc_end"
+
+ACTION!="remove", ATTRS{serial}!="", ENV{SYNO_ATTR_SERIAL}="$attr{serial}"
+RUN+="/lib/udev/script/sdcard.sh %k"
+
+LABEL="mmc_end"
