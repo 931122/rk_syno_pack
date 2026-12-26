@@ -14,8 +14,11 @@ CFG="${PKG_VAR}/config.conf"
 DEFAULT_CFG="${PKG_TARGET}/etc/config.conf.default"
 LOG_DIR="/var/log/surveillance"
 LOG_FILE="${LOG_DIR}/ss_mpp_motiond.log"
-PID_FILE="${LOG_DIR}/ss_mpp_motiond.pid"
-STATUS_FILE="${LOG_DIR}/ss_mpp_motiond.status.json"
+RUN_DIR="/run/rk-npu-motion"
+PID_FILE="${RUN_DIR}/ss_mpp_motiond.pid"
+STATUS_FILE="${RUN_DIR}/ss_mpp_motiond.status.json"
+COMPAT_PID_FILE="${LOG_DIR}/ss_mpp_motiond.pid"
+COMPAT_STATUS_FILE="${LOG_DIR}/ss_mpp_motiond.status.json"
 LEGACY_PID_FILE="/run/ss_mpp_motiond.pid"
 LEGACY_DROPIN="/etc/systemd/system/pkgctl-SurveillanceStation.service.d/ss-mpp-motiond.conf"
 RUN_USER="SurveillanceStation"
@@ -66,17 +69,50 @@ ensure_runtime_dirs() {
 		fi
 	fi
 
-	mkdir -p "$LOG_DIR"
+	mkdir -p "$LOG_DIR" "$RUN_DIR"
+	chmod 0755 "$RUN_DIR" 2>/dev/null || true
 	if id "$RUN_USER" >/dev/null 2>&1; then
-		chown "${RUN_USER}:${RUN_USER}" "$LOG_DIR" 2>/dev/null || true
-		chmod 0755 "$LOG_DIR" 2>/dev/null || true
-		for f in "$LOG_FILE" "${LOG_FILE}.old" "$PID_FILE" "$STATUS_FILE" /var/tmp/ss_mpp_motiond.cam*.pending /var/tmp/ss_mpp_motiond.cam*.stat; do
+		chown "${RUN_USER}:${RUN_USER}" "$LOG_DIR" "$RUN_DIR" 2>/dev/null || true
+		chmod 0755 "$LOG_DIR" "$RUN_DIR" 2>/dev/null || true
+		for f in "$LOG_FILE" "${LOG_FILE}.old" "$PID_FILE" "$STATUS_FILE" "${RUN_DIR}"/ss_mpp_motiond.cam*; do
 			[ -e "$f" ] && chown "${RUN_USER}:${RUN_USER}" "$f" 2>/dev/null || true
 		done
+	fi
+
+	# Migrate any legacy /var/tmp pending files into tmpfs and purge old disk stat files
+	for f in /var/tmp/ss_mpp_motiond.cam*.pending; do
+		[ -f "$f" ] || continue
+		base="${f##*/}"
+		[ -e "${RUN_DIR}/${base}" ] || mv -f "$f" "${RUN_DIR}/${base}" 2>/dev/null || rm -f "$f" 2>/dev/null || true
+		if id "$RUN_USER" >/dev/null 2>&1 && [ -e "${RUN_DIR}/${base}" ]; then
+			chown "${RUN_USER}:${RUN_USER}" "${RUN_DIR}/${base}" 2>/dev/null || true
+		fi
+	done
+	rm -f /var/tmp/ss_mpp_motiond.cam*.stat 2>/dev/null || true
+
+	# Maintain one-time symlinks in /var/log/surveillance -> /run/rk-npu-motion (zero ongoing disk writes)
+	if [ "$(readlink "$COMPAT_STATUS_FILE" 2>/dev/null || true)" != "$STATUS_FILE" ]; then
+		rm -f "$COMPAT_STATUS_FILE" 2>/dev/null || true
+		ln -s "$STATUS_FILE" "$COMPAT_STATUS_FILE" 2>/dev/null || true
+	fi
+	if [ "$(readlink "$COMPAT_PID_FILE" 2>/dev/null || true)" != "$PID_FILE" ]; then
+		if [ -f "$COMPAT_PID_FILE" ] && [ ! -L "$COMPAT_PID_FILE" ] && ! is_pid_running "$COMPAT_PID_FILE"; then
+			rm -f "$COMPAT_PID_FILE" 2>/dev/null || true
+		fi
+		if [ ! -e "$COMPAT_PID_FILE" ] && [ ! -L "$COMPAT_PID_FILE" ]; then
+			ln -s "$PID_FILE" "$COMPAT_PID_FILE" 2>/dev/null || true
+		fi
 	fi
 }
 
 cleanup_legacy_install() {
+	if [ -f "$COMPAT_PID_FILE" ] && [ ! -L "$COMPAT_PID_FILE" ]; then
+		if is_pid_running "$COMPAT_PID_FILE"; then
+			stop_pidfile "$COMPAT_PID_FILE"
+		else
+			rm -f "$COMPAT_PID_FILE"
+		fi
+	fi
 	if is_pid_running "$LEGACY_PID_FILE"; then
 		stop_pidfile "$LEGACY_PID_FILE"
 	fi
@@ -96,7 +132,7 @@ check)
 	exit 0
 	;;
 status)
-	if is_pid_running "$PID_FILE"; then
+	if is_pid_running "$PID_FILE" || is_pid_running "$COMPAT_PID_FILE"; then
 		exit 0
 	fi
 	exit 3
@@ -119,6 +155,9 @@ start)
 	;;
 stop)
 	stop_pidfile "$PID_FILE"
+	if [ -f "$COMPAT_PID_FILE" ] && [ ! -L "$COMPAT_PID_FILE" ]; then
+		stop_pidfile "$COMPAT_PID_FILE"
+	fi
 	stop_pidfile "$LEGACY_PID_FILE"
 	rm -f "$STATUS_FILE"
 	exit 0
@@ -127,6 +166,10 @@ reload)
 	ensure_runtime_dirs
 	if is_pid_running "$PID_FILE"; then
 		pid="$(cat "$PID_FILE")"
+		kill -HUP "$pid" 2>/dev/null || exit 1
+		exit 0
+	elif is_pid_running "$COMPAT_PID_FILE"; then
+		pid="$(cat "$COMPAT_PID_FILE")"
 		kill -HUP "$pid" 2>/dev/null || exit 1
 		exit 0
 	fi

@@ -65,6 +65,20 @@ install_rk_runtime_overlay()
 			"$root/usr/local/libexec/xz-mt-wrapper"
 		chmod 0755 "$root/usr/local/libexec/xz-mt-wrapper"
 	fi
+
+	if [ -f "$overlay/usr/local/etc/rc.d/98-syno-perf.sh" ]; then
+		mkdir -p "$root/usr/local/etc/rc.d"
+		cp -f "$overlay/usr/local/etc/rc.d/98-syno-perf.sh" \
+			"$root/usr/local/etc/rc.d/98-syno-perf.sh"
+		chmod 0755 "$root/usr/local/etc/rc.d/98-syno-perf.sh"
+	fi
+
+	if [ -f "$overlay/etc/sysctl.d/99-syno-perf.conf" ]; then
+		mkdir -p "$root/etc/sysctl.d"
+		cp -f "$overlay/etc/sysctl.d/99-syno-perf.conf" \
+			"$root/etc/sysctl.d/99-syno-perf.conf"
+		chmod 0644 "$root/etc/sysctl.d/99-syno-perf.conf"
+	fi
 }
 
 install_overlay()
@@ -84,6 +98,8 @@ install_overlay()
 	chmod 0755 "$root/usr/local/libexec/rk-npu-motion-ctl" 2>/dev/null || true
 	chmod 0755 "$root/usr/local/bin/xz-mt" 2>/dev/null || true
 	chmod 0755 "$root/usr/local/libexec/xz-mt-wrapper" 2>/dev/null || true
+	chmod 0755 "$root/usr/local/etc/rc.d/98-syno-perf.sh" 2>/dev/null || true
+	chmod 0644 "$root/etc/sysctl.d/99-syno-perf.conf" 2>/dev/null || true
 	chmod 0440 "$root/etc/sudoers.d/rk-npu-motion" 2>/dev/null || true
 }
 
@@ -241,6 +257,22 @@ sync_rk_runtime_files()
 			/bin/chmod 0755 "$RootMnt/usr/bin/xz" 2>/dev/null || true
 		fi
 	fi
+	if [ -f /usr/local/etc/rc.d/98-syno-perf.sh ]; then
+		/bin/mkdir -p "$RootMnt/usr/local/etc/rc.d"
+		/bin/cp -f /usr/local/etc/rc.d/98-syno-perf.sh \
+			"$RootMnt/usr/local/etc/rc.d/98-syno-perf.sh"
+		/bin/chown 0:0 "$RootMnt/usr/local/etc/rc.d/98-syno-perf.sh" 2>/dev/null || true
+		/bin/chmod 0755 "$RootMnt/usr/local/etc/rc.d/98-syno-perf.sh" 2>/dev/null || true
+	fi
+
+	if [ -f /etc/sysctl.d/99-syno-perf.conf ]; then
+		/bin/mkdir -p "$RootMnt/etc/sysctl.d"
+		/bin/cp -f /etc/sysctl.d/99-syno-perf.conf \
+			"$RootMnt/etc/sysctl.d/99-syno-perf.conf"
+		/bin/chown 0:0 "$RootMnt/etc/sysctl.d/99-syno-perf.conf" 2>/dev/null || true
+		/bin/chmod 0644 "$RootMnt/etc/sysctl.d/99-syno-perf.conf" 2>/dev/null || true
+	fi
+
 	# Sync optional Rockchip extra kernel modules (nftables/TPROXY/WireGuard)
 	# and rebuild DSM kmod depmod indexes without overwriting stock .ko files.
 	sync_rk_extra_modules

@@ -10,8 +10,15 @@
 - **Rockchip 硬件完整适配（RK3566/RK3568 已实机验证）**：
   - ARM SCMI CPU 调频（默认 `schedutil`，最高 1.8 GHz）与温控；
   - Rockchip **MPP 硬件视频编解码**（`rkvdec2` / `rkvenc`，支持 H.264 / HEVC 硬解硬编）、**RGA 2D 加速**（官方 `multi_rga` `/dev/rga`，兼容 `librga 2.x` 与 Jellyfin `scale_rkrga`）与 **RKNPU**（IOMMU 模式）；
-  - 内核提供完整的 Rockchip 标准 DMA-BUF Heap 节点（`/dev/dma_heap/system{,-uncached,-dma32,-uncached-dma32}` 与 `/dev/dma_heap/cma{,-uncached,-dma32,-uncached-dma32}`，默认 CMA 128 MiB），并修复了 Linux 5.10 `heap-helpers` 在 IOMMU 下的 `orig_nents` 缓存同步问题，上游原版 `librockchip_mpp` / `librga` 均可零 `rkvdec2 cru reset` 开箱即用；
+  - 内核提供完整的 Rockchip 标准 DMA-BUF Heap 节点（`/dev/dma_heap/system{,-uncached,-dma32,-uncached-dma32}` 与 `/dev/dma_heap/cma{,-uncached,-dma32,-uncached-dma32}`，RK3566/RK3568 默认 CMA 256 MiB、RK3399 默认 128 MiB），并修复了 Linux 5.10 `heap-helpers` 在 IOMMU 下的 `orig_nents` 缓存同步问题，上游原版 `librockchip_mpp` / `librga` 均可零 `rkvdec2 cru reset` 开箱即用；
   - 支持 SATA 直连与非 Synology PMP 多盘位扩展识别。
+- **网络加速、USB 2.5G 网卡与旁路由支持（全板卡对齐）**：
+  - 内置向后移植自 Linux 6.1 的 `r8152` 驱动（原生支持 **RTL8156 / 8156B / 8156BG / 8156S USB 2.5G 网卡**）及主流 USB 网卡（`ax88179_178a`、`aqc111`、`cdc_ncm`、`cdc_ether`、`rndis_host` 等），插上即用；
+  - 内置 `TUN`、`MACVLAN`、`TCP BBR + FQ / CAKE` 队列调度与 ARM64 NEON `ChaCha20-Poly1305` 硬件加速；
+  - 通过 `net_generic()` 零 ABI 漂移方案集成 **81 个扩展 Netfilter / `nftables` / `TPROXY` / `WireGuard` 模块**，随 `uInitrd` 自动同步至 DSM `/usr/lib/modules` 并重建 `kmod` 索引，支持 Docker / OpenWrt 旁路由透明代理且与 DSM 原厂 227 个 `.ko` 100% 兼容。
+- **系统级性能与套件安装加速（开箱即用）**：
+  - 内置多线程 `xz-mt`（XZ Utils 5.8.1 `-T0`）解压包装器，大幅提升套件中心安装与解包速度；
+  - 内置 [98-syno-perf.sh](patches/overlay/usr/local/etc/rc.d/98-syno-perf.sh) 与 [99-syno-perf.conf](patches/overlay/etc/sysctl.d/99-syno-perf.conf)，开机自动完成多核 IRQ 中断均衡（自适应 4 核 RK3566/RK3568 与 6 核 RK3399 big.LITTLE）、动态 RPS/XPS 收发包分流、SSD/NVMe 无锁调度与全卷 512 KiB 预读及 BBR 缓冲优化。
 - **双机型原生支持（DS423 & DS124）**：同一板卡编译一次内核即可分别构建 **DS423**（多盘位 `root=/dev/md0`、`maxdisks=6`）和 **DS124**（单盘位 `root=/dev/sata1p1`、`maxdisks=1`）两套完全隔离的引导镜像；
 - **多板卡隔离构建 + GitHub Actions 自动发布**：板卡配置统一维护在 `boards/*.conf`，内核/U-Boot 按板卡共享，PAT/镜像按 `<board>/<model>` 隔离；发布 GitHub Release 后自动并发编译全部板卡的 DS423/DS124 引导并上传附件与 `SHA256SUMS.txt`。
 - **配套媒体与 AI 生态**：
@@ -162,7 +169,8 @@ scripts/
   pack-raw-disk-img.sh         raw eMMC 镜像生成（带分区越界校验）
   pack-updateimg.sh            兼容旧用法的包装脚本
 patches/
-  overlay/                     系统级覆盖文件（含 61-rk-mpp-hwcodec.rules）
+  0000-rk-initrd-fixes.sh      initrd 修补与切根前运行时文件/额外内核模块自动同步脚本
+  overlay/                     系统级覆盖文件（udev 权限、多线程 xz-mt、98-syno-perf 调优、RKNPUMotion 最小权限封装）
 tools/
   rk_ffmpeg_wrapper/           DSM FFmpeg 零拷贝 MPP 硬件转码包装器源码
   linux_pack/                  Rockchip update.img 打包工具

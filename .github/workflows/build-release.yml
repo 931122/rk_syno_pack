@@ -278,7 +278,8 @@ jobs:
 
           - **DSM PAT 基线**：\`${PAT_VERSION}\`
           - **包含机型**：\`${MODELS_CSV}\`（DS423 多盘位 \`root=/dev/md0\` + DS124 单盘位 \`root=/dev/sata1p1\`）
-          - **内核基线**：Synology \`7.4-90080\` Linux 5.10.55（含 Rockchip MPP、RKNPU、官方 \`multi_rga\` \`/dev/rga\` 及完整 \`/dev/dma_heap/{system,cma}*\` 支持）
+          - **内核基线**：Synology \`7.4-90080\` Linux 5.10.55（含 Rockchip MPP、RKNPU、官方 \`multi_rga\` \`/dev/rga\`、完整 \`/dev/dma_heap/{system,cma}*\`、内置 RTL8156 2.5G USB 网卡、BBR+FQ/CAKE 及零 ABI 冲突 \`nftables\`/\`TPROXY\`/\`WireGuard\` 扩展模块）
+          - **系统预置优化**：多线程 \`xz-mt\` 套件解包加速、自适应多核 IRQ/RPS/XPS 网络与存储预读调优、\`RKNPUMotion\` SPK 最小权限免配置开箱即用
 
           ### 文件说明
           - \`*-raw.img.gz\`：整盘 Raw eMMC 镜像（适用于 RK3566 WXY/OECT，解压后通过 \`rkdeveloptool wl 0x0\` 烧录）

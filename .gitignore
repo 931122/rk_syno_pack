@@ -1,5 +1,18 @@
 build/
 output/
 u-boot/bl31_0x00040000.bin.gz
+u-boot/bl31_0x00040000.bin.digest
 u-boot/tee.bin.gz
+tools/rk_ffmpeg_wrapper/rk-ffmpeg-wrapper
+tools/SynoXtract/synoxtract
 *.o
+
+# Local scratch / private helper scripts
+/123
+/covery_kernel.sh
+/dsm_telnet_password.sh
+/ffmpeg/
+/ffmpeg-3.4/
+/rk_bootanim/
+/syno_sn_hack/
+/ss/
